@@ -2,21 +2,23 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var dataManager: DataManager
+    @StateObject var tutorialManager = TutorialManager.shared
     @State private var selectedTab = 0
     @State private var showingFillSheet = false
     @State private var showingEmptySheet = false
+    @State private var showingOnboarding = false
     
     var body: some View {
         TabView(selection: $selectedTab) {
             DashboardView()
                 .tabItem {
-                    Label("Accueil", systemImage: "house.fill")
+                    Label("Accueil", systemImage: "drop.halffull")
                 }
                 .tag(0)
             
             ConsumptionView()
                 .tabItem {
-                    Label("Consommation", systemImage: "drop.fill")
+                    Label("Suivi", systemImage: "chart.bar.fill")
                 }
                 .tag(1)
                 .sheet(isPresented: $showingFillSheet) {
@@ -32,70 +34,55 @@ struct ContentView: View {
                 }
                 .tag(2)
             
-            if dataManager.settings.enableChallenges {
-                ChallengesView()
-                    .tabItem {
-                        Label("Défis", systemImage: "trophy.fill")
-                    }
-                    .tag(3)
-            }
-            
             MoreView()
                 .tabItem {
-                    Label("Paramètres", systemImage: "gearshape.fill")
+                    Label("Réglages", systemImage: "slider.horizontal.3")
                 }
-                .tag(dataManager.settings.enableChallenges ? 4 : 3)
+                .tag(3)
         }
-        .onChange(of: dataManager.settings.enableChallenges) { _, isEnabled in
-            // Si les défis sont désactivés et qu'on était sur l'onglet Défis (tag 3), aller aux Paramètres
-            if !isEnabled && selectedTab == 3 {
-                selectedTab = 3 // Paramètres devient tag 3 quand les défis sont désactivés
-            }
+        .tint(Theme.accent)
+        .onChange(of: dataManager.refillRequested, initial: true) { _, requested in
+            if requested { selectedTab = 0 }
         }
-        .tint(.blue) // Couleur d'accent cohérente
         .background(Color.customGroupedBackground)
+        .environmentObject(tutorialManager)
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("OpenFillTank"))) { _ in
-            selectedTab = 1 // Aller à l'onglet Consommation
+            selectedTab = 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 showingFillSheet = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("OpenEmptyTank"))) { _ in
-            selectedTab = 1 // Aller à l'onglet Consommation
+            selectedTab = 1
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                 showingEmptySheet = true
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("NavigateToConsumptionTab"))) { _ in
-            selectedTab = 1 // Aller à l'onglet Consommation
+            selectedTab = 1
+        }
+        .fullScreenCover(isPresented: $showingOnboarding) {
+            OnboardingFlow { showingOnboarding = false }
+                .environmentObject(dataManager)
+        }
+        .onAppear {
+            showingOnboarding = !dataManager.settings.hasCompletedOnboarding
         }
     }
 }
 
+
 struct MoreView: View {
     @EnvironmentObject var dataManager: DataManager
+    @EnvironmentObject var tutorialManager: TutorialManager
+    @State private var tipsReset = false
+    @State private var showingSetup = false
     
     var body: some View {
         NavigationStack {
-            List {
-                // Section Statistiques rapides
+            ThemedList {
+                // Section Consommation
                 Section {
-                    NavigationLink {
-                        PredictionsView()
-                            .environmentObject(dataManager)
-                    } label: {
-                        HStack {
-                            Label("Prédictions", systemImage: "chart.line.uptrend.xyaxis")
-                            Spacer()
-                            if dataManager.estimatedDaysUntilResistanceChange() != nil || 
-                               dataManager.estimatedDaysUntilLiquidRunsOut() != nil {
-                                Image(systemName: "circle.fill")
-                                    .font(.system(size: 8))
-                                    .foregroundColor(.blue)
-                            }
-                        }
-                    }
-                    
                     NavigationLink {
                         GoalsView()
                             .environmentObject(dataManager)
@@ -105,12 +92,12 @@ struct MoreView: View {
                             Spacer()
                             if dataManager.isOverDailyGoal() || dataManager.isOverWeeklyGoal() {
                                 Image(systemName: "exclamationmark.circle.fill")
-                                    .foregroundColor(.orange)
+                                    .foregroundColor(Theme.warning)
                             }
                         }
                     }
                 } header: {
-                    Text("Statistiques")
+                    Text("Consommation")
                 }
                 
                 // Section Alertes
@@ -128,14 +115,32 @@ struct MoreView: View {
                                     .font(.caption)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)
-                                    .background(Color.orange)
+                                    .background(Theme.barOver)
                                     .foregroundColor(.white)
                                     .clipShape(Capsule())
                             }
                         }
                     }
+                    
+                    Toggle(isOn: Binding(
+                        get: { dataManager.settings.lowStockAlertEnabled },
+                        set: { isOn in
+                            dataManager.settings.lowStockAlertEnabled = isOn
+                            dataManager.saveDataIfNeeded()
+                            if isOn {
+                                // Programmés en quittant l'app, une fois l'autorisation accordée
+                                dataManager.requestNotificationPermissionIfNeeded()
+                            } else {
+                                dataManager.scheduleReminders()
+                            }
+                        }
+                    )) {
+                        Label("Rappels", systemImage: "bell")
+                    }
                 } header: {
                     Text("Alertes")
+                } footer: {
+                    Text("Résistance à changer et stock bas, à 10 h.")
                 }
                 
                 // Section Données
@@ -156,11 +161,45 @@ struct MoreView: View {
                         SettingsView()
                             .environmentObject(dataManager)
                     } label: {
-                        Label("Paramètres", systemImage: "gearshape.fill")
+                        Label("Tank et résistance", systemImage: "gearshape.fill")
                     }
+                    Button { showingSetup = true } label: {
+                        Label("Configuration guidée", systemImage: "list.bullet.clipboard")
+                    }
+                } header: {
+                    Text("Matériel")
+                } footer: {
+                    Text("Reprend pas à pas : tank, liquides, réserves, objectif et rappels.")
+                }
+                
+                Section {
+                    NavigationLink {
+                        FAQView()
+                    } label: {
+                        Label("Questions", systemImage: "questionmark.circle")
+                    }
+                    NavigationLink {
+                        PrivacyView()
+                    } label: {
+                        Label("Confidentialité", systemImage: "hand.raised")
+                    }
+                    Button {
+                        tutorialManager.shouldShowTooltips = true
+                        tutorialManager.resetTooltips()
+                        tipsReset = true
+                    } label: {
+                        Label(tipsReset ? "Conseils réactivés" : "Revoir les conseils", systemImage: tipsReset ? "checkmark.circle" : "arrow.clockwise")
+                    }
+                    .disabled(tipsReset)
+                } header: {
+                    Text("Aide")
                 }
             }
-            .navigationTitle("Paramètres")
+            .navigationTitle("Réglages")
+            .fullScreenCover(isPresented: $showingSetup) {
+                OnboardingFlow(isRedo: true) { showingSetup = false }
+                    .environmentObject(dataManager)
+            }
         }
     }
 }

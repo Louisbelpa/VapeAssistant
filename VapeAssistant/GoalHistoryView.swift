@@ -29,8 +29,8 @@ struct GoalHistoryView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 // Sélecteur de période
                 Section {
                     Picker("Période", selection: $selectedDays) {
@@ -51,7 +51,7 @@ struct GoalHistoryView: View {
                             Text("Il manque des données pour analyser cette période. Revenez lorsque vous aurez plus de consommations enregistrées.")
                         }
                     }
-                } else if let goal = dataManager.settings.dailyConsumptionGoal, goal > 0 {
+                } else if dataManager.dailyGoal() != nil {
                     // Statistiques globales
                     Section {
                         // Compte tous les jours où l'objectif est atteint exactement (== 100%)
@@ -64,9 +64,9 @@ struct GoalHistoryView: View {
                         
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Jours réussis")
+                                Text("Pile sur l'objectif")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.muted)
                                 Text("\(completedDays) / \(history.count)")
                                     .font(.title2)
                                     .fontWeight(.semibold)
@@ -74,15 +74,15 @@ struct GoalHistoryView: View {
                             Spacer()
                             Image(systemName: "checkmark.circle.fill")
                                 .font(.title)
-                                .foregroundColor(.green)
+                                .foregroundColor(Theme.accent)
                         }
                         .padding(.vertical, 4)
                         
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Consommation inférieure")
+                                Text("Sous l'objectif")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.muted)
                                 Text("\(underDays) / \(history.count)")
                                     .font(.title2)
                                     .fontWeight(.semibold)
@@ -90,7 +90,7 @@ struct GoalHistoryView: View {
                             Spacer()
                             Image(systemName: "arrow.down.circle.fill")
                                 .font(.title)
-                                .foregroundColor(.orange)
+                                .foregroundColor(Theme.accent)
                         }
                         .padding(.vertical, 4)
                         
@@ -98,7 +98,7 @@ struct GoalHistoryView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Objectif dépassé")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.muted)
                                 Text("\(exceededDays) / \(history.count)")
                                     .font(.title2)
                                     .fontWeight(.semibold)
@@ -106,7 +106,7 @@ struct GoalHistoryView: View {
                             Spacer()
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.title)
-                                .foregroundColor(.red)
+                                .foregroundColor(Theme.warning)
                         }
                         .padding(.vertical, 4)
                         
@@ -114,15 +114,15 @@ struct GoalHistoryView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Moyenne de progression")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
-                                Text(String(format: "%.0f%%", averageProgress * 100))
+                                    .foregroundColor(Theme.muted)
+                                Text(String(format: "%.0f%%", locale: Locale(identifier: "fr_FR"), averageProgress * 100))
                                     .font(.title2)
                                     .fontWeight(.semibold)
                             }
                             Spacer()
                             Image(systemName: "chart.line.uptrend.xyaxis")
                                 .font(.title)
-                                .foregroundColor(.blue)
+                                .foregroundColor(Theme.accent)
                         }
                         .padding(.vertical, 4)
                     } header: {
@@ -133,7 +133,7 @@ struct GoalHistoryView: View {
                     Section {
                         if history.isEmpty {
                             Text("Aucune donnée disponible")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(Theme.muted)
                                 .frame(maxWidth: .infinity, alignment: .center)
                                 .padding(.vertical, 20)
                         } else {
@@ -151,7 +151,7 @@ struct GoalHistoryView: View {
                     }
                 }
             }
-            .navigationTitle("Historique des objectifs")
+            .navigationTitle("Anciens objectifs")
             .onAppear {
                 refreshDate = Date()
             }
@@ -201,9 +201,9 @@ struct GoalHistoryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text(isToday ? "Aujourd'hui" : Self.dateFormatter.string(from: date))
+                Text(isToday ? "Aujourd’hui" : Self.dateFormatter.string(from: date))
                     .font(.headline)
-                    .foregroundColor(isToday ? .blue : .primary)
+                    .foregroundColor(isToday ? Theme.accent : .primary)
                 Spacer()
                 if let progress = progress {
                     let percentage = Int(progress * 100)
@@ -218,21 +218,21 @@ struct GoalHistoryRow: View {
                 HStack {
                     Text(consumption.formattedVolume())
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
                     Text("/")
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
                     Text(goal.formattedVolume())
                         .font(.subheadline)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
                 }
                 
                 ProgressView(value: min(1.0, progress ?? 0))
                     .tint(progressColor(progress ?? 0))
             } else {
-                Text(String(format: "%.1f ml", consumption))
+                Text(String(format: "%.1f ml", locale: Locale(identifier: "fr_FR"), consumption))
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.muted)
             }
         }
         .padding(.vertical, 4)
@@ -240,15 +240,15 @@ struct GoalHistoryRow: View {
     
     func progressColor(_ progress: Double) -> Color {
         if progress > 1.0 {
-            return .red // Dépassement de l'objectif
+            return Theme.warning // Dépassement de l'objectif
         } else if progress >= 1.0 {
-            return .green // Objectif atteint exactement
+            return Theme.accent // Objectif atteint exactement
         } else if progress >= 0.75 {
-            return .blue
+            return Theme.accent
         } else if progress >= 0.5 {
-            return .orange
+            return Theme.accent
         } else {
-            return .red
+            return Theme.warning
         }
     }
 }

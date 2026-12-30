@@ -44,7 +44,7 @@ struct PredictionsView: View {
     
     private var dailyAvg: Double {
         _ = refreshDate
-        return dataManager.averageDailyConsumption(days: 30)
+        return dataManager.averageDailyConsumption()
     }
     
     private var totalStock: Double {
@@ -75,8 +75,8 @@ struct PredictionsView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 Section {
                     if let days = resistanceDays {
                         PredictionCard(
@@ -84,11 +84,11 @@ struct PredictionsView: View {
                             title: "Prochain changement de résistance",
                             value: "\(days) jour\(days > 1 ? "s" : "")",
                             subtitle: nextPurchaseDate.map { formatDate($0) } ?? "",
-                            color: .orange
+                            color: Theme.accent
                         )
                     } else {
                         Text("Aucune résistance enregistrée")
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Theme.muted)
                     }
                     
                     if let days = liquidDays {
@@ -97,11 +97,11 @@ struct PredictionsView: View {
                             title: "Liquides épuisés dans",
                             value: "\(days) jour\(days > 1 ? "s" : "")",
                             subtitle: "Basé sur votre consommation moyenne",
-                            color: .blue
+                            color: Theme.accent
                         )
                     } else {
-                        Text("Données insuffisantes pour estimation")
-                            .foregroundColor(.secondary)
+                        Text("Durée de vos liquides : visible après 3 jours de suivi")
+                            .foregroundColor(Theme.muted)
                     }
                     
                     if let days = cottonDays {
@@ -109,13 +109,13 @@ struct PredictionsView: View {
                             icon: "square.grid.2x2.fill",
                             title: "Cotons épuisés dans",
                             value: "\(days) jour\(days > 1 ? "s" : "")",
-                            subtitle: "Basé sur 2 cotons/jour",
-                            color: .gray
+                            subtitle: "Basé sur 2 cotons par jour",
+                            color: Theme.accent
                         )
                     } else {
                         if dataManager.totalCotons() == 0 {
                             Text("Aucun coton en stock")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(Theme.muted)
                         }
                     }
                     
@@ -125,16 +125,14 @@ struct PredictionsView: View {
                             title: "Résistances épuisées dans",
                             value: "\(days) jour\(days > 1 ? "s" : "")",
                             subtitle: "Basé sur votre intervalle de changement",
-                            color: .orange
+                            color: Theme.accent
                         )
                     } else {
                         if dataManager.totalResistancesInStock() == 0 {
                             Text("Aucune résistance en stock")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(Theme.muted)
                         }
                     }
-                } header: {
-                    Text("Prédictions")
                 }
                 
                 Section {
@@ -142,8 +140,8 @@ struct PredictionsView: View {
                     LabeledContent("Résistances", value: "\(dataManager.totalResistancesInStock())")
                     
                     if dailyAvg > 0 {
-                        LabeledContent("Consommation (30j)", value: dataManager.totalConsumption(days: 30).formattedVolume())
-                        LabeledContent("Moyenne/jour", value: "\(dailyAvg.formattedVolume())/jour")
+                        LabeledContent("Vapoté en 30 jours", value: dataManager.totalConsumption(days: 30).formattedVolume())
+                        LabeledContent("Moyenne par jour", value: dailyAvg.formattedVolume())
                         LabeledContent("Stock total", value: totalStock.formattedVolume())
                         LabeledContent("Autonomie estimée", value: "\(Int(totalStock / dailyAvg)) jours")
                     }
@@ -153,16 +151,16 @@ struct PredictionsView: View {
                     }
                     
                     if let lastChange = dataManager.lastResistanceChange() {
-                        LabeledContent("Dernier changement", value: lastChange.date, format: .dateTime)
+                        LabeledContent("Dernier changement", value: lastChange.date, format: .dateTime.day().month().year())
                         if let days = dataManager.daysSinceLastResistanceChange() {
-                            LabeledContent("Âge résistance", value: "\(days) jour\(days > 1 ? "s" : "")")
+                            LabeledContent("Âge de la résistance", value: "\(days) jour\(days > 1 ? "s" : "")")
                         }
                     }
                 } header: {
                     Text("Statistiques")
                 }
             }
-            .navigationTitle("Prédictions")
+            .navigationTitle("Prévisions")
             .onAppear {
                 refreshDate = Date()
             }
@@ -208,7 +206,7 @@ struct PredictionCard: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.muted)
                 
                 Text(value)
                     .font(.title2)
@@ -217,7 +215,7 @@ struct PredictionCard: View {
                 if !subtitle.isEmpty {
                     Text(subtitle)
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
                 }
             }
             

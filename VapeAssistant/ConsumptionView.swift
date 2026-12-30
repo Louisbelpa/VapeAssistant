@@ -1,214 +1,349 @@
 import SwiftUI
+import Charts
+
+// MARK: - Suivi
 
 struct ConsumptionView: View {
     @EnvironmentObject var dataManager: DataManager
-    @State private var selectedPeriod = 30
-    @State private var refreshDate = Date()
+    @State private var selectedPeriod = 7
+    @State private var hasChosenPeriod = false
+    @State private var selectedDate: Date?
+    @State private var today = Date()
     
-    // Calculer la date de coupure une seule fois
-    private var cutoffDate: Date {
-        Calendar.current.date(byAdding: .day, value: -selectedPeriod, to: Date()) ?? Date()
+    private struct Day: Identifiable {
+        let date: Date
+        let amount: Double
+        let goal: Double?
+        var id: Date { date }
     }
     
-    // Consommations filtrées par période
-    var filteredConsumptions: [LiquidConsumption] {
-        _ = refreshDate // Forcer le rafraîchissement
-        return dataManager.liquidConsumptions
-            .filter { $0.date >= cutoffDate }
-            .sorted { $0.date > $1.date }
-    }
+    private static let shortDate: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateFormat = "EEEE d MMMM"
+        return formatter
+    }()
     
-    // Changements de résistances filtrés par période
-    var filteredResistanceChanges: [ResistanceChange] {
-        _ = refreshDate // Forcer le rafraîchissement
-        return dataManager.resistanceChanges
-            .filter { $0.date >= cutoffDate }
-            .sorted { $0.date > $1.date }
-    }
-    
-    // Nombre de fioles 10ml consommées
-    var totalVials10ml: Int {
-        let totalMl = filteredConsumptions.reduce(0) { $0 + $1.amount }
-        return Int(totalMl / 10.0)
-    }
-    
-    // Nombre de résistances changées
-    var totalResistancesChanged: Int {
-        filteredResistanceChanges.count
-    }
-    
-    // 5 dernières consommations (liquides et résistances)
-    var last5Consumptions: [HistoryItem] {
-        var items: [HistoryItem] = []
-        items.append(contentsOf: filteredConsumptions.prefix(5).map { .consumption($0) })
-        items.append(contentsOf: filteredResistanceChanges.prefix(5).map { .resistanceChange($0) })
-        return items.sorted { $0.date > $1.date }.prefix(5).map { $0 }
-    }
-    
-    // Compter les jours uniques avec des consommations
-    var daysWithData: Int {
+    /// Un total par jour calendaire, du plus ancien à aujourd'hui.
+    private var days: [Day] {
         let calendar = Calendar.current
-        let uniqueDays = Set(filteredConsumptions.map { calendar.startOfDay(for: $0.date) })
-        return uniqueDays.count
+        let start = calendar.startOfDay(for: today)
+        let totals = Dictionary(grouping: dataManager.liquidConsumptions) { calendar.startOfDay(for: $0.date) }
+            .mapValues { $0.reduce(0) { $0 + $1.amount } }
+        return (0..<selectedPeriod).reversed().compactMap { offset in
+            calendar.date(byAdding: .day, value: -offset, to: start).map { Day(date: $0, amount: totals[$0] ?? 0, goal: dataManager.dailyGoal(on: $0)) }
+        }
     }
     
-    // Vérifier si on a assez de données pour la période sélectionnée
-    var hasEnoughData: Bool {
-        if selectedPeriod == 7 {
-            return true // Toujours afficher pour 7 jours
+    private var goal: Double? { dataManager.dailyGoal(on: today) }
+    
+    /// Nicotine contenue dans le liquide vapoté, et nombre d'entrées dont le dosage est inconnu.
+    private var nicotine: (milligrams: Double, unknownEntries: Int) {
+        let entries = dataManager.liquidConsumptions.filter { $0.date >= periodStart && $0.date <= Date() }
+        return entries.reduce((0, 0)) { result, entry in
+            guard let strength = dataManager.nicotineStrength(of: entry) else { return (result.0, result.1 + 1) }
+            return (result.0 + strength * entry.amount, result.1)
         }
-        // Pour 30j et 90j, vérifier qu'on a au moins 50% des jours avec des données
-        return daysWithData >= (selectedPeriod / 2)
+    }
+    
+    private var periodStart: Date {
+        Calendar.current.date(byAdding: .day, value: -(selectedPeriod - 1), to: Calendar.current.startOfDay(for: today)) ?? today
+    }
+    
+    /// Jours écoulés depuis la première entrée, dans la limite de la période : un début de suivi ne dilue pas la moyenne.
+    private var trackedDays: Int {
+        let calendar = Calendar.current
+        guard let first = dataManager.liquidConsumptions.map(\.date).min() else { return selectedPeriod }
+        let elapsed = calendar.dateComponents([.day], from: calendar.startOfDay(for: first), to: calendar.startOfDay(for: today)).day ?? 0
+        return min(max(elapsed + 1, 1), selectedPeriod)
+    }
+    
+    private var resistanceChangeCount: Int {
+        dataManager.resistanceChanges.filter { $0.date >= periodStart }.count
+    }
+    
+    private var recentItems: [HistoryItem] {
+        let consumptions = dataManager.liquidConsumptions.sorted { $0.date > $1.date }.prefix(5).map { HistoryItem.consumption($0) }
+        let changes = dataManager.resistanceChanges.sorted { $0.date > $1.date }.prefix(5).map { HistoryItem.resistanceChange($0) }
+        return Array((consumptions + changes).sorted { $0.date > $1.date }.prefix(5))
     }
     
     var body: some View {
+        let days = days
+        let recorded = days.filter { $0.amount > 0 }.count
+        let required = selectedPeriod / 2
+        
         NavigationStack {
-            List {
-                // Sélecteur de période
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
                     Picker("Période", selection: $selectedPeriod) {
                         Text("7 jours").tag(7)
                         Text("30 jours").tag(30)
                         Text("90 jours").tag(90)
                     }
                     .pickerStyle(.segmented)
-                    .padding(.vertical, 4)
-                } header: {
-                    Text("Période")
-                }
-                
-                if !hasEnoughData && (selectedPeriod == 30 || selectedPeriod == 90) {
-                    Section {
-                        ContentUnavailableView {
-                            Label("Données insuffisantes", systemImage: "chart.bar.doc.horizontal")
-                        } description: {
-                            Text("Il manque des données pour analyser cette période. Revenez lorsque vous aurez plus de consommations enregistrées.")
+                    .padding(.top, 8)
+                    
+                    if dataManager.liquidConsumptions.isEmpty {
+                        nothingYet
+                    } else if selectedPeriod == 7 || recorded >= required {
+                        headline(days)
+                            .padding(.top, 20)
+                        chart(days)
+                            .padding(.top, 14)
+                        if goal != nil {
+                            legend(days)
+                                .padding(.top, 10)
                         }
-                    }
-                } else {
-                    // Statistiques
-                    Section {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Consommation totale")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.secondary)
-                                Text(dataManager.totalConsumption(days: selectedPeriod).formattedVolume())
-                                    .font(.system(size: 22, weight: .semibold))
-                            }
-                            Spacer()
-                            Image(systemName: "chart.bar.fill")
-                                .font(.system(size: 28))
-                                .foregroundColor(.blue)
-                        }
-                        .padding(.vertical, 6)
-                        
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Moyenne quotidienne")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.secondary)
-                                Text("\(dataManager.averageDailyConsumption(days: selectedPeriod).formattedVolume())/jour")
-                                    .font(.system(size: 22, weight: .semibold))
-                            }
-                            Spacer()
-                            Image(systemName: "calendar")
-                                .font(.system(size: 28))
-                                .foregroundColor(.green)
-                        }
-                        .padding(.vertical, 6)
-                        
-                        // Fioles consommées
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Fioles 10ml consommées")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.secondary)
-                                Text("\(totalVials10ml)")
-                                    .font(.system(size: 22, weight: .semibold))
-                            }
-                            Spacer()
-                            Image(systemName: "drop.fill")
-                                .font(.system(size: 28))
-                                .foregroundColor(.blue)
-                        }
-                        .padding(.vertical, 6)
-                        
-                        // Résistances changées
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Résistances changées")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(.secondary)
-                                Text("\(totalResistancesChanged)")
-                                    .font(.system(size: 22, weight: .semibold))
-                            }
-                            Spacer()
-                            Image(systemName: "bolt.fill")
-                                .font(.system(size: 28))
-                                .foregroundColor(.orange)
-                        }
-                        .padding(.vertical, 6)
-                    } header: {
-                        Text("Statistiques")
+                        facts(days)
+                            .padding(.top, 18)
+                    } else {
+                        missingData(recorded: recorded, required: required)
                     }
                     
-                    // 5 dernières consommations
-                    if !last5Consumptions.isEmpty {
-                        Section {
-                            ForEach(last5Consumptions) { item in
-                                HistoryRow(item: item)
-                            }
-                        } header: {
-                            Text("Dernières consommations")
-                        }
-                    }
+                    links
+                    recent
                 }
-                
-                // Historique complet
-                Section {
-                    NavigationLink {
-                        HistoryView()
-                            .environmentObject(dataManager)
-                    } label: {
-                        Label("Voir tout l'historique", systemImage: "clock.fill")
-                    }
-                } header: {
-                    Text("Historique")
+                .padding(.horizontal, 20)
+                .padding(.bottom, 24)
+            }
+            .background(Theme.surface.ignoresSafeArea())
+            .navigationTitle("Suivi")
+        }
+        .onChange(of: selectedPeriod) { selectedDate = nil }
+        .onAppear {
+            today = Date()
+            if !hasChosenPeriod {
+                // 30 jours dès que la vue a assez de matière, sinon 7
+                hasChosenPeriod = true
+                selectedPeriod = 30
+                if self.days.filter({ $0.amount > 0 }).count < 15 { selectedPeriod = 7 }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            today = Date()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            today = Date()
+        }
+    }
+    
+    private func total(_ days: [Day]) -> Double {
+        days.reduce(0) { $0 + $1.amount }
+    }
+    
+    private func selectedDay(in days: [Day]) -> Day? {
+        guard let selectedDate else { return nil }
+        return days.first { Calendar.current.isDate($0.date, inSameDayAs: selectedDate) }
+    }
+    
+    private func isOver(_ day: Day) -> Bool {
+        day.goal.map { day.amount > $0 + 0.001 } ?? false
+    }
+    
+    private func headline(_ days: [Day]) -> some View {
+        let selected = selectedDay(in: days)
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text((selected?.amount ?? total(days) / Double(trackedDays)).formattedNumber())
+                    .font(.largeTitle.weight(.bold))
+                    .scaleEffect(1.25, anchor: .bottomLeading)
+                    .padding(.trailing, 12)
+                Text(selected == nil ? "ml par jour" : "ml")
+                    .font(.headline)
+            }
+            .foregroundStyle(Theme.ink)
+            Text(selected.map { Self.shortDate.string(from: $0.date).capitalizedFirst } ?? "Moyenne sur \(trackedDays) jour\(trackedDays > 1 ? "s" : "")")
+                .font(.subheadline)
+                .foregroundStyle(Theme.muted)
+        }
+        .accessibilityElement(children: .combine)
+    }
+    
+    private func chart(_ days: [Day]) -> some View {
+        let selected = selectedDay(in: days)
+        return Chart {
+            ForEach(days) { day in
+                BarMark(
+                    x: .value("Jour", day.date, unit: .day),
+                    y: .value("Consommation", day.amount),
+                    width: selectedPeriod == 7 ? .fixed(24) : .automatic
+                )
+                .foregroundStyle(isOver(day) ? Theme.barOver : Theme.bar)
+                .opacity(selected == nil || selected?.id == day.id ? 1 : 0.45)
+                .cornerRadius(selectedPeriod == 90 ? 1 : 4)
+                .accessibilityLabel(Self.shortDate.string(from: day.date))
+                .accessibilityValue(day.amount.formattedVolume())
+            }
+            if dataManager.settings.reductionPlan != nil {
+                ForEach(days.filter { $0.goal != nil }) { day in
+                    LineMark(x: .value("Jour", day.date, unit: .day), y: .value("Objectif", day.goal ?? 0))
+                        .interpolationMethod(.stepCenter)
+                        .foregroundStyle(Theme.ink)
+                        .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                }
+                if let last = days.last, let goal = last.goal {
+                    PointMark(x: .value("Jour", last.date, unit: .day), y: .value("Objectif", goal))
+                        .symbolSize(20)
+                        .foregroundStyle(Theme.ink)
+                        .annotation(position: .top, alignment: .trailing, spacing: 6) { goalLabel(goal) }
+                }
+            } else if let goal {
+                RuleMark(y: .value("Objectif", goal))
+                    .foregroundStyle(Theme.muted)
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                    .annotation(position: .top, alignment: .trailing, spacing: 3) { goalLabel(goal) }
+            }
+        }
+        .chartXSelection(value: $selectedDate)
+        .chartXAxis {
+            AxisMarks(values: .stride(by: .day, count: selectedPeriod == 7 ? 1 : (selectedPeriod == 30 ? 7 : 21))) { _ in
+                AxisValueLabel(
+                    format: selectedPeriod == 7
+                        ? .dateTime.weekday(.abbreviated).locale(Locale(identifier: "fr_FR"))
+                        : .dateTime.day().month(.abbreviated).locale(Locale(identifier: "fr_FR")),
+                    centered: selectedPeriod == 7
+                )
+                .foregroundStyle(Theme.muted)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(Theme.line)
+                AxisValueLabel().foregroundStyle(Theme.muted)
+            }
+        }
+        .frame(height: 210)
+    }
+    
+    private func goalLabel(_ goal: Double) -> some View {
+        Text("Objectif \(goal.formattedVolume())")
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 4)
+            .background(Theme.surface.opacity(0.9), in: RoundedRectangle(cornerRadius: 4))
+    }
+    
+    private func legend(_ days: [Day]) -> some View {
+        let over = days.filter(isOver).count
+        let within = trackedDays - over // les jours d'avant le suivi ne comptent pas
+        return HStack(spacing: 18) {
+            legendItem(Theme.bar, "\(within) jour\(within > 1 ? "s" : "") dans l’objectif")
+            legendItem(Theme.barOver, "\(over) au-dessus")
+        }
+        .font(.footnote)
+        .foregroundStyle(Theme.ink)
+    }
+    
+    private func legendItem(_ color: Color, _ text: String) -> some View {
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 12, height: 12)
+            Text(text)
+        }
+    }
+    
+    private func facts(_ days: [Day]) -> some View {
+        let nicotine = nicotine
+        return VStack(spacing: 0) {
+            FactRow(title: "Total sur la période", value: total(days).formattedVolume())
+            if nicotine.milligrams > 0 || nicotine.unknownEntries == 0 {
+                FactRow(title: "Nicotine par jour", value: "\((nicotine.milligrams / Double(trackedDays)).formattedNumber()) mg")
+                if nicotine.unknownEntries > 0 {
+                    Text("Sans compter \(nicotine.unknownEntries) entrée\(nicotine.unknownEntries > 1 ? "s" : "") au dosage inconnu.")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 10)
                 }
             }
-            .navigationTitle("Consommation")
-            .onAppear {
-                refreshDate = Date()
+            FactRow(title: "Fioles de 10 ml", value: "\(Int(total(days) / 10))")
+            FactRow(title: "Résistances changées", value: "\(resistanceChangeCount)")
+        }
+    }
+    
+    private var nothingYet: some View {
+        VStack(spacing: 8) {
+            Text("Votre graphique commencera ici")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+            Text("Dans Accueil, baissez le niveau du tank jusqu’à ce qu’il reste, puis enregistrez.")
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 70)
+        .padding(.horizontal, 24)
+    }
+    
+    private func missingData(recorded: Int, required: Int) -> some View {
+        let left = max(required - recorded, 1)
+        return VStack(spacing: 8) {
+            Text("\(recorded) jour\(recorded > 1 ? "s" : "") enregistré\(recorded > 1 ? "s" : "") sur \(selectedPeriod)")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(Theme.ink)
+            Text("Cette vue s’ouvrira à partir de \(required) jours de suivi. Encore \(left) jour\(left > 1 ? "s" : "").")
+                .font(.callout)
+                .foregroundStyle(Theme.muted)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 70)
+        .padding(.horizontal, 24)
+    }
+    
+    private var links: some View {
+        VStack(spacing: 0) {
+            NavigationLink {
+                PredictionsView().environmentObject(dataManager)
+            } label: {
+                FactRow(
+                    title: "Prévisions",
+                    value: dataManager.estimatedDaysUntilLiquidRunsOut().map { "Liquide pour \($0) jour\($0 > 1 ? "s" : "")" } ?? "À venir",
+                    showsChevron: true
+                )
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("SetConsumptionPeriod"))) { notification in
-                if let period = notification.object as? Int {
-                    selectedPeriod = period
+            NavigationLink {
+                GoalsView().environmentObject(dataManager)
+            } label: {
+                FactRow(title: "Objectifs", value: goal.map { "\($0.formattedVolume()) par jour" } ?? "À définir", showsChevron: true)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+    
+    private var recent: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Dernières entrées")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(Theme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                NavigationLink("Historique") {
+                    HistoryView().environmentObject(dataManager)
                 }
+                .font(.subheadline.weight(.semibold))
+                .frame(minHeight: 44)
             }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                let calendar = Calendar.current
-                let now = Date()
-                if !calendar.isDate(refreshDate, inSameDayAs: now) {
-                    refreshDate = now
-                }
+            .padding(.top, 20)
+            
+            if recentItems.isEmpty {
+                Text("Vos entrées apparaîtront ici dès le premier niveau enregistré.")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
             }
-            .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("QuickActionPerformed"))) { _ in
-                refreshDate = Date()
-            }
-            .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
-                let calendar = Calendar.current
-                let now = Date()
-                if !calendar.isDate(refreshDate, inSameDayAs: now) {
-                    refreshDate = now
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                // Mise à jour immédiate quand le jour change (à minuit)
-                refreshDate = Date()
+            ForEach(recentItems) { item in
+                HistoryRow(item: item)
+                    .padding(.vertical, 6)
+                    .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1) }
             }
         }
     }
+}
+
+extension String {
+    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }
 
 struct FillTankSheet: View {
@@ -254,7 +389,7 @@ struct FillTankSheet: View {
     
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
                     if !dataManager.tankState.isEmpty {
                         LabeledContent("Quantité actuelle", value: currentAmount.formattedVolume())
@@ -277,7 +412,7 @@ struct FillTankSheet: View {
                         HStack(spacing: 8) {
                             Button("+0.5 ml") {
                                 if let current = amountText.toDouble() {
-                                    amountText = String(format: "%.1f", min(current + 0.5, maxAmount))
+                                    amountText = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), min(current + 0.5, maxAmount))
                                 } else {
                                     amountText = "0.5"
                                 }
@@ -286,7 +421,7 @@ struct FillTankSheet: View {
                             
                             Button("+1 ml") {
                                 if let current = amountText.toDouble() {
-                                    amountText = String(format: "%.1f", min(current + 1, maxAmount))
+                                    amountText = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), min(current + 1, maxAmount))
                                 } else {
                                     amountText = "1"
                                 }
@@ -294,7 +429,7 @@ struct FillTankSheet: View {
                             .buttonStyle(.bordered)
                             
                             Button("Remplir") {
-                                amountText = String(format: "%.1f", maxAmount)
+                                amountText = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), maxAmount)
                             }
                             .buttonStyle(.bordered)
                         }
@@ -311,7 +446,7 @@ struct FillTankSheet: View {
                             .buttonStyle(.bordered)
                             
                             Button("Plein") {
-                                amountText = String(format: "%.1f", tankCapacity)
+                                amountText = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), tankCapacity)
                             }
                             .buttonStyle(.bordered)
                         }
@@ -388,9 +523,9 @@ struct EmptyTankSheet: View {
     
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
-                    LabeledContent("Quantité actuelle", value: String(format: "%.1f ml", currentAmount))
+                    LabeledContent("Quantité actuelle", value: String(format: "%.1f ml", locale: Locale(identifier: "fr_FR"), currentAmount))
                 } header: {
                     Text("Informations")
                 }
@@ -413,7 +548,7 @@ struct EmptyTankSheet: View {
                         .buttonStyle(.bordered)
                         
                         Button("Vider tout") {
-                            amountText = String(format: "%.1f", currentAmount)
+                            amountText = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), currentAmount)
                         }
                         .buttonStyle(.bordered)
                     }
@@ -461,6 +596,7 @@ struct CoilChangeDateEditView: View {
     @EnvironmentObject var dataManager: DataManager
     @Environment(\.dismiss) var dismiss
     @State private var changeDate: Date = Date()
+    @State private var showingChangeConfirmation = false
     
     // Calculer les ml consommés depuis le changement de résistance actuel
     var mlConsumed: Double {
@@ -468,7 +604,7 @@ struct CoilChangeDateEditView: View {
         
         // Toujours calculer depuis la date du dernier changement jusqu'à maintenant
         // car mlConsumed stocké représente la consommation de la résistance précédente
-        // Utiliser la même logique que useResistance pour la cohérence
+        // Même logique que recordResistanceChange
         let startDate = lastChange.date
         let endDate = Date()
         
@@ -477,22 +613,50 @@ struct CoilChangeDateEditView: View {
             .reduce(0) { $0 + $1.amount }
     }
     
+    private func describe(_ resistance: Resistance) -> String {
+        guard resistance.ohms > 0 else { return resistance.displayName }
+        return "\(resistance.displayName), \(ohms(resistance.ohms)) Ω"
+    }
+    
+    private func ohms(_ value: Double) -> String {
+        value.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "fr_FR")))
+    }
+    
+    private func record(_ resistance: Resistance?) {
+        dataManager.recordResistanceChange(using: resistance)
+        changeDate = dataManager.lastResistanceChange()?.date ?? Date()
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+    
     var body: some View {
-        Form {
-            if dataManager.lastResistanceChange() != nil {
+        ThemedForm {
+            Section {
+                Button("J’ai changé la résistance") { showingChangeConfirmation = true }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+            } footer: {
+                Text("Imbibez le coton et laissez reposer quelques minutes avant de vapoter : une résistance sèche brûle dès la première bouffée.")
+            }
+            
+            if let change = dataManager.lastResistanceChange() {
                 Section {
-                    DatePicker("Date de changement", selection: $changeDate, displayedComponents: [.date, .hourAndMinute])
+                    if change.ohms > 0 || change.resistanceModel != "Résistance" {
+                        LabeledContent("Modèle", value: change.ohms > 0 ? "\(change.resistanceModel), \(ohms(change.ohms)) Ω" : change.resistanceModel)
+                    }
+                    DatePicker("Posée le", selection: $changeDate, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
                         .datePickerStyle(.compact)
                     
                     if let days = Calendar.current.dateComponents([.day], from: changeDate, to: Date()).day {
                         LabeledContent("Âge", value: "\(days) jour\(days > 1 ? "s" : "")")
                     }
                     
-                    LabeledContent("Liquides consommés", value: mlConsumed.formattedVolume())
+                    LabeledContent("Liquide passé dedans", value: mlConsumed.formattedVolume())
+                    if let usual = dataManager.usualResistanceVolume {
+                        LabeledContent("D’habitude, elle tient", value: usual.formattedVolume())
+                    }
                 } header: {
                     Text("Résistance actuelle")
-                } footer: {
-                    Text("Modifiez la date du dernier changement de résistance")
                 }
             } else {
                 ContentUnavailableView {
@@ -503,14 +667,16 @@ struct CoilChangeDateEditView: View {
             }
         }
         .environment(\.locale, Locale(identifier: "fr_FR"))
-        .navigationTitle("Modifier le changement")
+        .confirmationDialog("Laquelle avez-vous posée ?", isPresented: $showingChangeConfirmation, titleVisibility: .visible) {
+            ForEach(dataManager.resistances.filter { $0.quantity > 0 }) { resistance in
+                Button("\(describe(resistance)) (\(resistance.quantity) en stock)") { record(resistance) }
+            }
+            Button("Une résistance hors stock") { record(nil) }
+            Button("Annuler", role: .cancel) { }
+        }
+        .navigationTitle("Résistance")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .cancellationAction) {
-                Button("Annuler") {
-                    dismiss()
-                }
-            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Enregistrer") {
                     if let lastChange = dataManager.lastResistanceChange() {

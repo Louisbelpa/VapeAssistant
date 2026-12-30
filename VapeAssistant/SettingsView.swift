@@ -6,8 +6,8 @@ struct SettingsView: View {
     @State private var tankCapacity: Double = 2.0
     
     var body: some View {
-        NavigationStack {
-            Form {
+        Group {
+            ThemedForm {
                 Section {
                     Stepper(
                         "Changer tous les \(resistanceChangeInterval) jours",
@@ -21,7 +21,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Résistance")
                 } footer: {
-                    Text("Intervalle de changement de résistance en jours.")
+                    Text("Un rappel arrive le jour prévu.")
                 }
                 
                 Section {
@@ -33,31 +33,14 @@ struct SettingsView: View {
                         unit: "ml"
                     )
                     .onChange(of: tankCapacity) { _, newValue in
-                                dataManager.settings.tankCapacity = newValue
+                        dataManager.settings.tankCapacity = newValue
                         dataManager.saveDataIfNeeded()
-                            }
+                    }
                 } header: {
                     Text("Tank")
-                } footer: {
-                    Text("Utilisez les boutons +/- ou saisissez directement une valeur (virgule ou point acceptés)")
                 }
-                
-                Section {
-                    Toggle("Défis et badges", isOn: Binding(
-                        get: { dataManager.settings.enableChallenges },
-                        set: { newValue in
-                            dataManager.settings.enableChallenges = newValue
-                            dataManager.saveDataIfNeeded()
-                        }
-                    ))
-                } header: {
-                    Text("Gamification")
-                } footer: {
-                    Text("Activez ou désactivez les défis et badges. L'onglet sera masqué si désactivé.")
-                }
-                
             }
-            .navigationTitle("Paramètres")
+            .navigationTitle("Tank et résistance")
             .onAppear {
                 resistanceChangeInterval = dataManager.settings.resistanceChangeInterval
                 tankCapacity = dataManager.settings.tankCapacity

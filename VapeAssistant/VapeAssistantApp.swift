@@ -67,8 +67,12 @@ class AppDelegate: NSObject, UIApplicationDelegate {
             }
             
         case "com.vapeassistant.fillTank":
-            dataManager.fillTankDirectly()
-            dataManager.saveData()
+            if dataManager.tankState.isEmpty {
+                dataManager.refillTank(recordRemaining: false)
+            } else {
+                // Il reste du liquide : l'accueil demande s'il a été vapoté
+                dataManager.refillRequested = true
+            }
             
             let generator = UINotificationFeedbackGenerator()
             generator.notificationOccurred(.success)
@@ -124,13 +128,7 @@ struct VapeAssistantApp: App {
             ContentView()
                 .environmentObject(dataManager)
                 .onAppear {
-                    dataManager.checkAndNotifyLowStock()
-                    
-                    // Vérifier les badges et défis uniquement si activés
-                    if dataManager.settings.enableChallenges {
-                        dataManager.checkAndUpdateBadges()
-                        dataManager.checkAndUpdateChallenges()
-                    }
+                    dataManager.scheduleReminders()
                     
                     if let pendingAction = appDelegate.pendingQuickAction {
                         appDelegate.handleQuickAction(type: pendingAction)
@@ -144,9 +142,13 @@ struct VapeAssistantApp: App {
                         appDelegate.handleQuickAction(type: pendingAction)
                         appDelegate.pendingQuickAction = nil
                     }
-                    
+
+                    dataManager.scheduleReminders()
                     appDelegate.updateQuickActions()
                     }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    dataManager.scheduleReminders()
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
                     appDelegate.updateQuickActions()
                 }

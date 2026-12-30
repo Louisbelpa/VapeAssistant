@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import UIKit
 import Combine
+import UserNotifications
 
 class DataManager: ObservableObject {
     static let shared = DataManager()
@@ -13,8 +14,8 @@ class DataManager: ObservableObject {
     @Published var resistanceChanges: [ResistanceChange] = []
     @Published var settings: AppSettings = AppSettings()
     @Published var tankState: TankState = TankState()
-    @Published var badges: [Badge] = []
-    @Published var challenges: [Challenge] = []
+    /// Remplissage demandé depuis l'icône de l'app, à confirmer sur l'accueil.
+    @Published var refillRequested = false
     
     // Anciennes clés UserDefaults (pour migration)
     private let liquidsKey = "liquids"
@@ -143,18 +144,6 @@ class DataManager: ObservableObject {
         resistanceChanges = appData.resistanceChanges
         settings = appData.settings
         tankState = appData.tankState
-        badges = appData.badges.isEmpty ? initializeDefaultBadges() : appData.badges
-        challenges = appData.challenges
-        
-        // Vérifier les badges et défis après le chargement uniquement si activés (en arrière-plan pour ne pas bloquer)
-        if settings.enableChallenges {
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                guard let self = self else { return }
-                // Exécuter les vérifications en arrière-plan
-                self.checkAndUpdateBadges()
-                self.checkAndUpdateChallenges()
-            }
-        }
     }
     
     private func loadFromUserDefaults() {
@@ -213,8 +202,6 @@ class DataManager: ObservableObject {
             resistanceChanges: resistanceChanges,
             settings: settings,
             tankState: tankState,
-            badges: badges,
-            challenges: challenges,
             exportDate: Date()
         )
         
@@ -353,8 +340,6 @@ class DataManager: ObservableObject {
             resistanceChanges: resistanceChanges,
             settings: settings,
             tankState: tankState,
-            badges: badges,
-            challenges: challenges,
             exportDate: Date()
         )
         
@@ -444,8 +429,6 @@ class DataManager: ObservableObject {
             resistanceChanges: resistanceChanges,
             settings: settings,
             tankState: tankState,
-            badges: badges,
-            challenges: challenges,
             exportDate: Date()
         )
         
@@ -527,12 +510,13 @@ class DataManager: ObservableObject {
     func addLiquid(_ liquid: Liquid) {
         liquids.append(liquid)
         saveDataIfNeeded()
-        checkAndNotifyLowStock()
+        scheduleReminders()
     }
     
     func updateLiquid(_ liquid: Liquid) {
         if let index = liquids.firstIndex(where: { $0.id == liquid.id }) {
             liquids[index] = liquid
+            liquids[index].tidyStock()
             saveDataIfNeeded()
         }
     }
@@ -547,7 +531,7 @@ class DataManager: ObservableObject {
     func addResistance(_ resistance: Resistance) {
         resistances.append(resistance)
         saveDataIfNeeded()
-        checkAndNotifyLowStock()
+        scheduleReminders()
     }
     
     func updateResistance(_ resistance: Resistance) {
@@ -589,61 +573,88 @@ class DataManager: ObservableObject {
         cottons.reduce(0) { $0 + $1.boxCount }
     }
     
-    func useResistance(_ resistance: Resistance) {
-        if let index = resistances.firstIndex(where: { $0.id == resistance.id }) {
-            // Décrémenter le stock seulement s'il y en a
-            if resistances[index].quantity > 0 {
-                resistances[index].quantity -= 1
-            }
-            
-            // Calculer la consommation depuis le dernier changement (ou depuis le début si c'est le premier)
-            let lastChangeDate = lastResistanceChange()?.date
-            let consumptionSinceLastChange: Double
-            if let lastDate = lastChangeDate {
-                consumptionSinceLastChange = totalConsumptionBetween(start: lastDate, end: Date())
-            } else {
-                // Si c'est le premier changement, calculer depuis le début des données
-                if let firstConsumption = liquidConsumptions.first {
-                    consumptionSinceLastChange = totalConsumptionBetween(start: firstConsumption.date, end: Date())
-                } else {
-                    consumptionSinceLastChange = 0
-                }
-            }
-            
-            // Enregistrer le changement dans tous les cas
-                let change = ResistanceChange(
-                    resistanceId: resistance.id,
-                    resistanceModel: "\(resistance.brand) \(resistance.model)",
-                    ohms: resistance.ohms,
-                    mlConsumed: consumptionSinceLastChange
-                )
-                resistanceChanges.append(change)
-            saveDataIfNeeded()
-                
-                checkAndNotifyLowStock()
-            }
+    /// Note un changement de résistance.
+    /// - Parameter resistance: celle qui vient du stock (une pièce en est retirée), ou nil si elle n'y était pas.
+    func recordResistanceChange(using resistance: Resistance?) {
+        if let index = resistances.firstIndex(where: { $0.id == resistance?.id }), resistances[index].quantity > 0 {
+            resistances[index].quantity -= 1
+        }
+        // Ce que la résistance retirée a vapoté, depuis sa pose ou depuis la première entrée
+        let start = lastResistanceChange()?.date ?? liquidConsumptions.map(\.date).min()
+        resistanceChanges.append(ResistanceChange(
+            resistanceId: resistance?.id ?? UUID(),
+            resistanceModel: resistance?.displayName ?? "Résistance",
+            ohms: resistance?.ohms ?? 0,
+            mlConsumed: start.map { totalConsumptionBetween(start: $0, end: Date()) } ?? 0
+        ))
+        saveDataIfNeeded()
+        scheduleReminders()
     }
     
-    // Enregistrer un changement de résistance même sans résistance en stock
-    func recordResistanceChange() {
-        // Utiliser la première résistance disponible, ou créer une résistance par défaut
-        if let firstResistance = resistances.first {
-            useResistance(firstResistance)
-        } else {
-            // Créer une résistance par défaut si aucune n'existe
-            let defaultResistance = Resistance(
-                brand: "Résistance",
-                model: "Générique",
-                ohms: 0.0,
-                quantity: 0
+    /// Volume qu'une résistance tient d'habitude, à partir de deux changements notés.
+    var usualResistanceVolume: Double? {
+        let volumes = resistanceChanges.compactMap(\.mlConsumed).filter { $0 > 0 }
+        return volumes.count < 2 ? nil : volumes.reduce(0, +) / Double(volumes.count)
+    }
+    
+    /// Programme les rappels à venir. iOS les affiche même si l'app est fermée.
+    func scheduleReminders() {
+        let resistanceId = "resistance-change-alert", stockId = "low-stock-alert"
+        let center = UNUserNotificationCenter.current()
+        guard settings.lowStockAlertEnabled, settings.hasCompletedOnboarding else {
+            center.removePendingNotificationRequests(withIdentifiers: [resistanceId, stockId])
+            UserDefaults.standard.removeObject(forKey: "lastLowStockSignature")
+            return
+        }
+        
+        let calendar = Calendar.current
+        center.removePendingNotificationRequests(withIdentifiers: [resistanceId])
+        if let change = lastResistanceChange(),
+           let day = calendar.date(byAdding: .day, value: settings.resistanceChangeInterval, to: change.date) {
+            let days = settings.resistanceChangeInterval
+            scheduleNotification(
+                identifier: resistanceId,
+                title: "Résistance à changer",
+                body: "Elle a \(days) jour\(days > 1 ? "s" : ""). Notez le changement dans l’app.",
+                on: day
             )
-            resistances.append(defaultResistance)
-            useResistance(defaultResistance)
+        }
+        
+        // Un seul rappel par liste de produits manquants, le lendemain
+        let low = checkLowStock()
+        let names = low.liquids.map(\.name)
+            + (low.resistances.isEmpty ? [] : ["résistances"])
+            + (low.cottons.isEmpty ? [] : ["cotons"])
+        let signature = names.joined(separator: ", ")
+        let signatureKey = "lastLowStockSignature"
+        guard signature != UserDefaults.standard.string(forKey: signatureKey) ?? "" else { return }
+        UserDefaults.standard.set(signature, forKey: signatureKey)
+        center.removePendingNotificationRequests(withIdentifiers: [stockId])
+        if !names.isEmpty, let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()) {
+            scheduleNotification(identifier: stockId, title: "Stock bas", body: "Bientôt à court : \(signature).", on: tomorrow)
         }
     }
-    
-    func checkAndNotifyLowStock() {
-        // Fonction conservée pour compatibilité, mais notifications supprimées
+
+    func requestNotificationPermissionIfNeeded() {
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
+            guard settings.authorizationStatus == .notDetermined else { return }
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge, .sound]) { _, _ in }
+        }
+    }
+
+    /// À 10 h le jour donné, sauf si ce moment est déjà passé.
+    private func scheduleNotification(identifier: String, title: String, body: String, on day: Date) {
+        let calendar = Calendar.current
+        guard let date = calendar.date(bySettingHour: 10, minute: 0, second: 0, of: day), date > Date() else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let trigger = UNCalendarNotificationTrigger(
+            dateMatching: calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date),
+            repeats: false
+        )
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
     }
     
     // MARK: - Gestion de la consommation
@@ -658,29 +669,34 @@ class DataManager: ObservableObject {
         liquidConsumptions.removeAll { $0.id == consumption.id }
         saveDataIfNeeded()
     }
+
+    /// - Parameter liquid: le liquide vapoté, ou nil pour garder celui déjà noté.
+    func updateLiquidConsumption(id: UUID, newDate: Date, newAmount: Double, liquid: Liquid?) {
+        guard let index = liquidConsumptions.firstIndex(where: { $0.id == id }) else { return }
+        liquidConsumptions[index].date = newDate
+        liquidConsumptions[index].amount = max(0.1, newAmount)
+        if let liquid, liquid.id != liquidConsumptions[index].liquidId {
+            liquidConsumptions[index].liquidId = liquid.id
+            liquidConsumptions[index].liquidName = liquid.fullName
+            liquidConsumptions[index].nicotineStrength = liquid.nicotineStrength
+        }
+        saveDataIfNeeded()
+        NotificationCenter.default.post(name: NSNotification.Name("QuickActionPerformed"), object: nil)
+    }
     
-    // Ajouter une consommation manuelle avec une date personnalisée
-    func addManualConsumption(date: Date, numberOfTanks: Int, liquidName: String? = nil) {
-        let amount = Double(numberOfTanks) * settings.tankCapacity
-        let consumption = LiquidConsumption(
+    /// Ajoute une consommation oubliée.
+    func addManualConsumption(date: Date, amount: Double, liquid: Liquid?) {
+        liquidConsumptions.append(LiquidConsumption(
             date: date,
-            liquidId: UUID(), // ID générique pour les consommations manuelles
+            liquidId: liquid?.id ?? UUID(),
             amount: amount,
-            liquidName: liquidName ?? "Liquide"
-        )
-        liquidConsumptions.append(consumption)
+            liquidName: liquid?.fullName ?? "Liquide",
+            nicotineStrength: liquid?.nicotineStrength
+        ))
         saveDataIfNeeded()
         
         // Notifier les vues pour qu'elles se rafraîchissent
         NotificationCenter.default.post(name: NSNotification.Name("QuickActionPerformed"), object: nil)
-        
-        // Vérifier les badges et défis uniquement si activés
-        if settings.enableChallenges {
-            DispatchQueue.main.async { [weak self] in
-                self?.checkAndUpdateBadges()
-                self?.checkAndUpdateChallenges()
-            }
-        }
     }
     
     // Calcul de la consommation totale sur une période
@@ -691,17 +707,12 @@ class DataManager: ObservableObject {
             .reduce(0) { $0 + $1.amount }
     }
     
-    // Consommation moyenne par jour
-    // Pour les prédictions, on calcule la moyenne sur les jours calendaires de la période
-    // Cela donne une estimation réaliste de la consommation moyenne par jour calendaire
-    func averageDailyConsumption(days: Int = 30) -> Double {
-        let total = totalConsumption(days: days)
-        guard total > 0, days > 0 else { return 0 }
-        
-        // Pour les prédictions, on divise par le nombre de jours calendaires de la période
-        // Cela prend en compte les jours sans consommation, ce qui est important pour estimer
-        // combien de jours le stock durera (car tous les jours calendaires comptent)
-        return total / Double(days)
+    /// Moyenne par jour pour les prévisions, 0 tant qu'il n'y a pas 3 jours complets de suivi.
+    func averageDailyConsumption() -> Double {
+        guard let first = liquidConsumptions.map(\.date).min() else { return 0 }
+        let calendar = Calendar.current
+        let elapsed = calendar.dateComponents([.day], from: calendar.startOfDay(for: first), to: calendar.startOfDay(for: Date())).day ?? 0
+        return elapsed >= 3 ? recentDailyAverage() ?? 0 : 0
     }
     
     // Dernière résistance utilisée (optimisé : max au lieu de trier)
@@ -733,7 +744,8 @@ class DataManager: ObservableObject {
                 date: Date(),
                 liquidId: tankState.currentLiquidId ?? UUID(),
                 amount: amountToRecord,
-                liquidName: tankState.currentLiquidName ?? "Liquide"
+                liquidName: tankState.currentLiquidName ?? "Liquide",
+                nicotineStrength: currentLiquid?.nicotineStrength
             )
             liquidConsumptions.append(consumption)
             
@@ -744,16 +756,12 @@ class DataManager: ObservableObject {
             tankState.currentAmount = max(0, tankState.currentAmount - amount)
             if tankState.currentAmount <= 0 {
                 tankState.isEmpty = true
-                tankState.currentLiquidId = nil
-                tankState.currentLiquidName = nil
                 tankState.fillDate = nil
                 tankState.currentAmount = 0
             }
         } else {
             // Vidage complet
             tankState.isEmpty = true
-            tankState.currentLiquidId = nil
-            tankState.currentLiquidName = nil
             tankState.fillDate = nil
             tankState.currentAmount = 0
         }
@@ -763,76 +771,82 @@ class DataManager: ObservableObject {
             guard let self = self else { return }
             self.objectWillChange.send()
             NotificationCenter.default.post(name: NSNotification.Name("TankStateChanged"), object: nil)
-            // Vérifier les badges et défis uniquement si activés
-            if self.settings.enableChallenges {
-                self.checkAndUpdateBadges()
-                self.checkAndUpdateChallenges()
-            }
         }
     }
     
-    func fillTank(with liquid: Liquid, amount: Double? = nil) {
-        // Si le tank contient déjà du liquide, enregistrer sa consommation avant de remplir avec le nouveau
-        if !tankState.isEmpty && tankState.currentAmount > 0 && tankState.currentLiquidId != liquid.id {
-            let consumption = LiquidConsumption(
-                date: Date(),
-                liquidId: tankState.currentLiquidId ?? UUID(),
-                amount: tankState.currentAmount,
-                liquidName: tankState.currentLiquidName ?? "Liquide"
+    /// Remplit le tank jusqu'à sa capacité.
+    /// - Parameters:
+    ///   - liquid: nouveau liquide, ou `nil` pour garder le liquide actuel.
+    ///   - recordRemaining: `true` si le liquide restant a été vapoté et doit compter comme consommation.
+    ///   - fromStock: `false` si le tank était déjà plein quand on a compté les fioles.
+    func refillTank(with liquid: Liquid? = nil, recordRemaining: Bool, fromStock: Bool = true) {
+        // On complète un même liquide ; pour en changer, le tank est d'abord vidé
+        let changesLiquid = liquid != nil && liquid?.id != tankState.currentLiquidId
+        let kept = recordRemaining || changesLiquid || tankState.isEmpty ? 0 : tankState.currentAmount
+        
+        if recordRemaining && !tankState.isEmpty && tankState.currentAmount > 0 {
+            liquidConsumptions.append(
+                LiquidConsumption(
+                    date: Date(),
+                    liquidId: tankState.currentLiquidId ?? UUID(),
+                    amount: tankState.currentAmount,
+                    liquidName: tankState.currentLiquidName ?? "Liquide",
+                    nicotineStrength: currentLiquid?.nicotineStrength
+                )
             )
-            liquidConsumptions.append(consumption)
-            
         }
         
-        let fillAmount = amount ?? settings.tankCapacity
+        if let liquid = liquid {
+            tankState.currentLiquidId = liquid.id
+            tankState.currentLiquidName = liquid.fullName
+        }
         tankState.isEmpty = false
+        tankState.fillDate = Date()
+        tankState.currentAmount = settings.tankCapacity
+        tankState.drawnFromStock = min(tankState.drawnFromStock ?? 0, kept)
+        if fromStock { drawFromStock(settings.tankCapacity - kept) }
+        saveData()
+        notifyTankChanged()
+    }
+    
+    /// Retire du stock ce qui vient d'être versé dans le tank.
+    private func drawFromStock(_ amount: Double) {
+        guard let index = liquids.firstIndex(where: { $0.id == tankState.currentLiquidId }) else { return }
+        let taken = liquids[index].pour(amount)
+        tankState.drawnFromStock = (tankState.drawnFromStock ?? 0) + taken
+    }
+    
+    /// Corrige le liquide présent dans le tank, sans toucher au niveau ni à l'historique.
+    /// Ce qui avait été pris dans la mauvaise fiole y retourne, et sort de la bonne.
+    func setTankLiquid(_ liquid: Liquid) {
+        let drawn = min(tankState.drawnFromStock ?? 0, tankState.currentAmount)
+        if drawn > 0, let index = liquids.firstIndex(where: { $0.id == tankState.currentLiquidId }) {
+            liquids[index].setTotalVolume(liquids[index].totalVolumeMl + drawn)
+        }
         tankState.currentLiquidId = liquid.id
-        tankState.currentLiquidName = "\(liquid.brand) - \(liquid.name)"
-        tankState.fillDate = Date()
-        tankState.currentAmount = fillAmount
+        tankState.currentLiquidName = liquid.fullName
+        tankState.drawnFromStock = 0
+        if drawn > 0 { drawFromStock(drawn) }
         saveData()
-        // Notifier les vues pour qu'elles se rafraîchissent immédiatement
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.objectWillChange.send()
-            NotificationCenter.default.post(name: NSNotification.Name("TankStateChanged"), object: nil)
-            // Vérifier les badges et défis uniquement si activés
-            if self.settings.enableChallenges {
-                self.checkAndUpdateBadges()
-                self.checkAndUpdateChallenges()
-            }
-        }
+        notifyTankChanged()
     }
     
-    func fillTankDirectly(amount: Double? = nil) {
-        // Si le tank contient déjà du liquide, enregistrer sa consommation avant de remplir
-        if !tankState.isEmpty && tankState.currentAmount > 0 {
-            let consumption = LiquidConsumption(
-                date: Date(),
-                liquidId: tankState.currentLiquidId ?? UUID(),
-                amount: tankState.currentAmount,
-                liquidName: tankState.currentLiquidName ?? "Liquide"
-            )
-            liquidConsumptions.append(consumption)
-            
-        }
-        
-        let fillAmount = amount ?? settings.tankCapacity
-        tankState.isEmpty = false
-        tankState.currentLiquidId = nil
-        tankState.fillDate = Date()
-        tankState.currentAmount = fillAmount
-        saveData()
-        // Notifier les vues pour qu'elles se rafraîchissent immédiatement
+    /// Liquide en stock portant ce nom, avec ou sans la marque.
+    func liquid(named name: String) -> Liquid? {
+        liquids.first { $0.fullName == name || $0.name == name }
+    }
+    
+    /// Liquide actuellement dans le tank, s'il existe toujours dans le stock.
+    var currentLiquid: Liquid? {
+        guard let id = tankState.currentLiquidId else { return nil }
+        return liquids.first { $0.id == id }
+    }
+    
+    // Notifier les vues pour qu'elles se rafraîchissent immédiatement
+    private func notifyTankChanged() {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
-            self.objectWillChange.send()
+            self?.objectWillChange.send()
             NotificationCenter.default.post(name: NSNotification.Name("TankStateChanged"), object: nil)
-            // Vérifier les badges et défis uniquement si activés
-            if self.settings.enableChallenges {
-                self.checkAndUpdateBadges()
-                self.checkAndUpdateChallenges()
-            }
         }
     }
     
@@ -840,8 +854,11 @@ class DataManager: ObservableObject {
     func addToTank(amount: Double) {
         // Ne jamais enregistrer de consommation lors du remplissage
         // La consommation n'est enregistrée que lors du vidage du tank (via emptyTank)
+        let kept = tankState.isEmpty ? 0 : tankState.currentAmount
         let newAmount = min(tankState.currentAmount + amount, settings.tankCapacity)
         tankState.currentAmount = newAmount
+        tankState.drawnFromStock = min(tankState.drawnFromStock ?? 0, kept)
+        drawFromStock(newAmount - kept)
         tankState.isEmpty = false
         if tankState.fillDate == nil {
             tankState.fillDate = Date()
@@ -853,7 +870,21 @@ class DataManager: ObservableObject {
     
     // Obtenir toutes les marques de liquides uniques
     func uniqueBrands() -> [String] {
-        Array(Set(liquids.map { $0.brand })).sorted()
+        Set(liquids.map(\.brand)).filter { !$0.isEmpty }.sorted()
+    }
+    
+    /// Saveurs déjà écrites par l'utilisateur, y compris celles de liquides supprimés depuis.
+    func knownFlavors() -> [String] {
+        let brands = uniqueBrands()
+        let past = liquidConsumptions.sorted { $0.date > $1.date }.compactMap { entry -> String? in
+            if let brand = brands.first(where: { entry.liquidName.hasPrefix("\($0) - ") }) {
+                return String(entry.liquidName.dropFirst(brand.count + 3))
+            }
+            // Marque inconnue : impossible de la séparer sûrement de la saveur
+            return entry.liquidName.contains(" - ") || entry.liquidName == "Liquide" ? nil : entry.liquidName
+        }
+        var seen = Set<String>()
+        return (liquids.reversed().map(\.name) + past).filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
     }
     
     // Obtenir tous les taux de nicotine uniques (depuis les liquides + valeurs par défaut)
@@ -891,429 +922,10 @@ class DataManager: ObservableObject {
         liquids.reduce(0) { $0 + $1.totalVolumeMl }
     }
     
-    // MARK: - Gamification
-    
-    // Initialiser les badges par défaut
-    func initializeDefaultBadges() -> [Badge] {
-        return [
-            Badge(id: "first_consumption", name: "Premier pas", description: "Enregistrez votre première consommation", icon: "drop.fill", colorName: "blue"),
-            Badge(id: "goal_7_days", name: "Série de 7 jours", description: "Atteignez votre objectif 7 jours consécutifs", icon: "calendar", colorName: "green"),
-            Badge(id: "goal_30_days", name: "Série de 30 jours", description: "Atteignez votre objectif 30 jours consécutifs", icon: "calendar.badge.clock", colorName: "gold"),
-            Badge(id: "reduce_10_percent", name: "Réduction 10%", description: "Réduisez votre consommation de 10%", icon: "arrow.down.circle.fill", colorName: "green"),
-            Badge(id: "reduce_25_percent", name: "Réduction 25%", description: "Réduisez votre consommation de 25%", icon: "arrow.down.circle.fill", colorName: "silver"),
-            Badge(id: "reduce_50_percent", name: "Réduction 50%", description: "Réduisez votre consommation de 50%", icon: "arrow.down.circle.fill", colorName: "gold"),
-            Badge(id: "perfect_week", name: "Semaine parfaite", description: "Atteignez votre objectif tous les jours pendant une semaine", icon: "star.fill", colorName: "gold"),
-            Badge(id: "perfect_month", name: "Mois parfait", description: "Atteignez votre objectif tous les jours pendant un mois", icon: "star.circle.fill", colorName: "gold"),
-            Badge(id: "consistency_7", name: "Régularité", description: "7 jours de suivi consécutifs", icon: "chart.line.uptrend.xyaxis", colorName: "blue"),
-            Badge(id: "consistency_30", name: "Maître de la régularité", description: "30 jours de suivi consécutifs", icon: "chart.line.uptrend.xyaxis", colorName: "purple"),
-            Badge(id: "first_challenge", name: "Défieur", description: "Complétez votre premier défi", icon: "target", colorName: "blue"),
-            Badge(id: "challenge_master", name: "Maître des défis", description: "Complétez 10 défis", icon: "trophy.fill", colorName: "gold")
-        ]
-    }
-    
-    // Vérifier et mettre à jour les badges
-    func checkAndUpdateBadges() {
-        var updated = false
-        
-        // Badge: Première consommation
-        if let firstBadge = badges.first(where: { $0.id == "first_consumption" }),
-           !firstBadge.isUnlocked,
-           !liquidConsumptions.isEmpty {
-            unlockBadge(id: "first_consumption")
-            updated = true
-        }
-        
-        // Badge: Série de 7 jours
-        if let badge = badges.first(where: { $0.id == "goal_7_days" }),
-           !badge.isUnlocked,
-           let goal = settings.dailyConsumptionGoal,
-           goal > 0 {
-            let streak = calculateGoalStreak()
-            if streak >= 7 {
-                unlockBadge(id: "goal_7_days")
-                updated = true
-            } else {
-                updateBadgeProgress(id: "goal_7_days", progress: Double(streak) / 7.0)
-            }
-        }
-        
-        // Badge: Série de 30 jours
-        if let badge = badges.first(where: { $0.id == "goal_30_days" }),
-           !badge.isUnlocked,
-           let goal = settings.dailyConsumptionGoal,
-           goal > 0 {
-            let streak = calculateGoalStreak()
-            if streak >= 30 {
-                unlockBadge(id: "goal_30_days")
-                updated = true
-            } else {
-                updateBadgeProgress(id: "goal_30_days", progress: Double(streak) / 30.0)
-            }
-        }
-        
-        // Badge: Réduction de consommation
-        checkReductionBadges()
-        
-        // Badge: Semaine parfaite
-        if let badge = badges.first(where: { $0.id == "perfect_week" }),
-           !badge.isUnlocked {
-            if hasPerfectWeek() {
-                unlockBadge(id: "perfect_week")
-                updated = true
-            }
-        }
-        
-        // Badge: Mois parfait
-        if let badge = badges.first(where: { $0.id == "perfect_month" }),
-           !badge.isUnlocked {
-            if hasPerfectMonth() {
-                unlockBadge(id: "perfect_month")
-                updated = true
-            }
-        }
-        
-        // Badge: Régularité
-        let trackingStreak = calculateTrackingStreak()
-        if let badge = badges.first(where: { $0.id == "consistency_7" }),
-           !badge.isUnlocked {
-            if trackingStreak >= 7 {
-                unlockBadge(id: "consistency_7")
-                updated = true
-            } else {
-                updateBadgeProgress(id: "consistency_7", progress: Double(trackingStreak) / 7.0)
-            }
-        }
-        
-        if let badge = badges.first(where: { $0.id == "consistency_30" }),
-           !badge.isUnlocked {
-            if trackingStreak >= 30 {
-                unlockBadge(id: "consistency_30")
-                updated = true
-            } else {
-                updateBadgeProgress(id: "consistency_30", progress: Double(trackingStreak) / 30.0)
-            }
-        }
-        
-        // Badge: Premier défi
-        if let badge = badges.first(where: { $0.id == "first_challenge" }),
-           !badge.isUnlocked,
-           challenges.contains(where: { $0.isCompleted }) {
-            unlockBadge(id: "first_challenge")
-            updated = true
-        }
-        
-        // Badge: Maître des défis
-        let completedChallenges = challenges.filter { $0.isCompleted }.count
-        if let badge = badges.first(where: { $0.id == "challenge_master" }),
-           !badge.isUnlocked {
-            if completedChallenges >= 10 {
-                unlockBadge(id: "challenge_master")
-                updated = true
-            } else {
-                updateBadgeProgress(id: "challenge_master", progress: Double(completedChallenges) / 10.0)
-            }
-        }
-        
-        if updated {
-            saveDataIfNeeded()
-        }
-    }
-    
-    private func unlockBadge(id: String) {
-        if let index = badges.firstIndex(where: { $0.id == id }) {
-            badges[index].unlockedDate = Date()
-            badges[index].progress = 1.0
-        }
-    }
-    
-    private func updateBadgeProgress(id: String, progress: Double) {
-        if let index = badges.firstIndex(where: { $0.id == id }) {
-            badges[index].progress = min(progress, 1.0)
-        }
-    }
-    
-    private func checkReductionBadges() {
-        let last30Days = totalConsumption(days: 30)
-        let previous30Days = totalConsumption(days: 60) - last30Days
-        
-        guard previous30Days > 0 else { return }
-        
-        let reduction = (previous30Days - last30Days) / previous30Days
-        
-        if reduction >= 0.5 {
-            if let badge = badges.first(where: { $0.id == "reduce_50_percent" }),
-               !badge.isUnlocked {
-                unlockBadge(id: "reduce_50_percent")
-            }
-        } else if reduction >= 0.25 {
-            if let badge = badges.first(where: { $0.id == "reduce_25_percent" }),
-               !badge.isUnlocked {
-                unlockBadge(id: "reduce_25_percent")
-            }
-        } else if reduction >= 0.1 {
-            if let badge = badges.first(where: { $0.id == "reduce_10_percent" }),
-               !badge.isUnlocked {
-                unlockBadge(id: "reduce_10_percent")
-            }
-        }
-    }
-    
-    private func calculateGoalStreak() -> Int {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return 0 }
-        let calendar = Calendar.current
-        var streak = 0
-        var currentDate = Date()
-        
-        while true {
-            let consumption = consumptionForDate(currentDate)
-            if consumption <= goal {
-                streak += 1
-                guard let previousDay = calendar.date(byAdding: .day, value: -1, to: currentDate) else { break }
-                currentDate = previousDay
-            } else {
-                break
-            }
-        }
-        
-        return streak
-    }
-    
-    private func hasPerfectWeek() -> Bool {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return false }
-        let calendar = Calendar.current
-        
-        for i in 0..<7 {
-            guard let date = calendar.date(byAdding: .day, value: -i, to: Date()) else { return false }
-            let consumption = consumptionForDate(date)
-            if consumption > goal {
-                return false
-            }
-        }
-        return true
-    }
-    
-    private func hasPerfectMonth() -> Bool {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return false }
-        let calendar = Calendar.current
-        
-        for i in 0..<30 {
-            guard let date = calendar.date(byAdding: .day, value: -i, to: Date()) else { return false }
-            let consumption = consumptionForDate(date)
-            if consumption > goal {
-                return false
-            }
-        }
-        return true
-    }
-    
-    private func calculateTrackingStreak() -> Int {
-        let calendar = Calendar.current
-        var streak = 0
-        var currentDate = Date()
-        
-        while true {
-            let consumption = consumptionForDate(currentDate)
-            if consumption > 0 {
-                streak += 1
-                guard let previousDay = calendar.date(byAdding: .day, value: -1, to: currentDate) else { break }
-                currentDate = previousDay
-            } else {
-                break
-            }
-        }
-        
-        return streak
-    }
-    
-    // Vérifier et mettre à jour les défis
-    func checkAndUpdateChallenges() {
-        // Protection : ne pas exécuter si les défis sont désactivés
-        guard settings.enableChallenges else { return }
-        
-        let calendar = Calendar.current
-        var updated = false
-        
-        // Protection : limiter le nombre de défis à traiter pour éviter les freezes
-        let maxChallengesToProcess = min(challenges.count, 100)
-        
-        for index in 0..<maxChallengesToProcess {
-            guard index < challenges.count else { break }
-            guard challenges[index].isActive && !challenges[index].isCompleted else { continue }
-            
-            var challenge = challenges[index]
-            var progressChanged = false
-            
-            switch challenge.type {
-            case .reduceConsumption:
-                // Protection : vérifier que la date de début est valide
-                guard challenge.startDate <= Date() else {
-                    challenges[index].isActive = false
-                    updated = true
-                    continue
-                }
-                
-                // Comparer la consommation moyenne depuis le début du défi avec la période équivalente avant
-                let daysSinceStart = max(1, min(365, calendar.dateComponents([.day], from: challenge.startDate, to: Date()).day ?? 1)) // Limiter à 365 jours max
-                
-                // Consommation depuis le début du défi
-                let currentConsumption = totalConsumptionBetween(start: challenge.startDate, end: Date())
-                let currentAverage = currentConsumption / Double(daysSinceStart)
-                
-                // Consommation moyenne de la période équivalente AVANT le début du défi
-                guard let periodStart = calendar.date(byAdding: .day, value: -daysSinceStart, to: challenge.startDate) else {
-                    break
-                }
-                let referenceConsumption = totalConsumptionBetween(start: periodStart, end: challenge.startDate)
-                let referenceAverage = referenceConsumption / Double(daysSinceStart)
-                
-                if referenceAverage > 0 {
-                    // Calculer le pourcentage de réduction
-                    let reduction = ((referenceAverage - currentAverage) / referenceAverage) * 100
-                    challenge.currentProgress = max(0, reduction) // Ne pas aller en négatif
-                    progressChanged = true
-                }
-                
-            case .streak:
-                let streak = calculateGoalStreak()
-                challenge.currentProgress = Double(streak)
-                progressChanged = true
-                
-            case .goal:
-                // Calculer la consommation totale depuis le début du défi
-                let total = totalConsumptionBetween(start: challenge.startDate, end: Date())
-                challenge.currentProgress = total
-                progressChanged = true
-                
-            case .consistency:
-                let trackingStreak = calculateTrackingStreak()
-                challenge.currentProgress = Double(trackingStreak)
-                progressChanged = true
-            }
-            
-            // Vérifier si le défi est complété
-            // Pour les défis de réduction, currentProgress est déjà en pourcentage
-            let isTargetReached = challenge.currentProgress >= challenge.target
-            
-            if isTargetReached && !challenge.isCompleted {
-                challenge.isCompleted = true
-                challenge.completedDate = Date()
-                challenge.isActive = false
-                updated = true
-                
-                // Débloquer le badge "Premier défi" si c'est le premier (en arrière-plan pour éviter le freeze)
-                if challenges.filter({ $0.isCompleted }).count == 1 {
-                    DispatchQueue.global(qos: .utility).async { [weak self] in
-                        self?.checkAndUpdateBadges()
-                    }
-                }
-            }
-            
-            // Vérifier si le défi est expiré
-            if let endDate = challenge.endDate, Date() > endDate && !challenge.isCompleted {
-                challenge.isActive = false
-                updated = true
-            }
-            
-            if progressChanged || challenge.isCompleted {
-                challenges[index] = challenge
-                updated = true
-            }
-        }
-        
-        if updated {
-            saveDataIfNeeded()
-        }
-    }
-    
     private func totalConsumptionBetween(start: Date, end: Date) -> Double {
         return liquidConsumptions
             .filter { $0.date >= start && $0.date <= end }
             .reduce(0) { $0 + $1.amount }
-    }
-    
-    // Ajouter un défi
-    func addChallenge(_ challenge: Challenge) {
-        challenges.append(challenge)
-        saveDataIfNeeded()
-        checkAndUpdateChallenges()
-    }
-    
-    // Supprimer un défi
-    func deleteChallenge(_ challenge: Challenge) {
-        challenges.removeAll { $0.id == challenge.id }
-        saveDataIfNeeded()
-    }
-    
-    // Créer un défi depuis une suggestion
-    func createChallenge(from suggestion: ChallengeSuggestion) {
-        let endDate: Date?
-        // Pour streak et consistency, pas de date de fin
-        if suggestion.type == .streak || suggestion.type == .consistency {
-            endDate = nil
-        } else {
-            endDate = Calendar.current.date(byAdding: .day, value: suggestion.durationDays, to: Date())
-        }
-        
-        let challenge = Challenge(
-            name: suggestion.name,
-            description: suggestion.description,
-            type: suggestion.type,
-            target: suggestion.target,
-            startDate: Date(),
-            endDate: endDate
-        )
-        addChallenge(challenge)
-    }
-    
-    // Obtenir les défis suggérés
-    func getSuggestedChallenges() -> [ChallengeSuggestion] {
-        var suggestions: [ChallengeSuggestion] = []
-        
-        let avgConsumption = averageDailyConsumption(days: 30)
-        
-        // Défi: Réduire de 10%
-        if avgConsumption > 0 {
-            suggestions.append(ChallengeSuggestion(
-                name: "Réduire de 10%",
-                description: "Réduire votre consommation moyenne de 10% sur 7 jours",
-                type: .reduceConsumption,
-                target: 10.0,
-                durationDays: 7
-            ))
-        }
-        
-        // Défi: Réduire de 20%
-        if avgConsumption > 0 {
-            suggestions.append(ChallengeSuggestion(
-                name: "Réduire de 20%",
-                description: "Réduire votre consommation moyenne de 20% sur 14 jours",
-                type: .reduceConsumption,
-                target: 20.0,
-                durationDays: 14
-            ))
-        }
-        
-        // Défi: Série de 7 jours
-        if let goal = settings.dailyConsumptionGoal, goal > 0 {
-            suggestions.append(ChallengeSuggestion(
-                name: "7 jours consécutifs",
-                description: "Atteignez votre objectif quotidien 7 jours de suite",
-                type: .streak,
-                target: 7.0,
-                durationDays: 7
-            ))
-        }
-        
-        // Défi: Consistance
-        suggestions.append(ChallengeSuggestion(
-            name: "Suivi régulier",
-            description: "Enregistrez votre consommation 7 jours consécutifs",
-            type: .consistency,
-            target: 7.0,
-            durationDays: 7
-        ))
-        
-        return suggestions
     }
     
     func mostUsedLiquid() -> (name: String, count: Int)? {

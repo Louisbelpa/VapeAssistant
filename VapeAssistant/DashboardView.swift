@@ -1,1200 +1,662 @@
 import SwiftUI
 
-// Forme personnalisée pour l'effet de vague (Liquide)
-struct Wave: Shape {
-    var offset: Angle
-    var percent: Double
-    
-    var animatableData: Double {
-        get { offset.degrees }
-        set { offset = Angle(degrees: newValue) }
-    }
-    
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let lowestWave = 0.02
-        let highestWave = 1.00 - lowestWave
-        
-        let newPercent = lowestWave + (highestWave - lowestWave) * (percent / 100)
-        let waveHeight = 0.015 * rect.height
-        let yqs = (1 - newPercent) * rect.height
-        let start = -rect.width * 0.5 // Start far left
-        
-        p.move(to: CGPoint(x: start, y: yqs))
-        
-        for x in stride(from: start, to: rect.width * 1.5, by: 5) {
-            let relativeX = x / 180
-            let sine = sin(relativeX + offset.radians)
-            p.addLine(to: CGPoint(x: x, y: yqs + waveHeight * sine))
-        }
-        
-        p.addLine(to: CGPoint(x: rect.width * 1.5, y: rect.height))
-        p.addLine(to: CGPoint(x: start, y: rect.height))
-        p.closeSubpath()
-        
-        return p
-    }
-}
+// MARK: - Accueil
 
 struct DashboardView: View {
     @EnvironmentObject var dataManager: DataManager
-    @State private var showingFillSheet = false
-    @State private var showingEmptySheet = false
-    @State private var showingResistanceEdit = false
     @State private var currentDate = Date()
-    @State private var refreshDate = Date()
-    @State private var todayConsumptionValue: Double = 0 // État explicite pour forcer le rafraîchissement
+    @State private var referenceDay = Date()
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var pendingLevel: Double?
+    @State private var showingRefillDialog = false
+    @State private var showingLiquidPicker = false
+    @State private var showingFirstLiquid = false
+    @State private var panelHeight: CGFloat = 0
     
-    // DateFormatter en singleton pour la date
-    private static let dateFormatter: DateFormatter = {
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
-        formatter.dateStyle = .full
         formatter.locale = Locale(identifier: "fr_FR")
+        formatter.dateFormat = "EEEE d MMMM"
         return formatter
     }()
     
-    private var formattedDate: String {
-        Self.dateFormatter.string(from: currentDate)
+    private var isViewingToday: Bool {
+        Calendar.current.isDateInToday(currentDate)
     }
     
-    var tankLevel: Double {
-        guard !dataManager.tankState.isEmpty, dataManager.settings.tankCapacity > 0 else { return 0 }
-        return min((dataManager.tankState.currentAmount / dataManager.settings.tankCapacity) * 100, 100)
+    private var dayTitle: String {
+        let text = Self.dayFormatter.string(from: currentDate)
+        return text.prefix(1).uppercased() + text.dropFirst()
     }
     
-    // Fonction pour mettre à jour la consommation quotidienne
-    private func updateTodayConsumptionValue() {
-        todayConsumptionValue = dataManager.todayConsumption() // Utiliser todayConsumption() pour le jour calendaire (00:00:00 à 23:59:59)
-    }
+    private var capacity: Double { max(dataManager.settings.tankCapacity, 0.1) }
+    private var savedLevel: Double { dataManager.tankState.isEmpty ? 0 : dataManager.tankState.currentAmount }
+    private var level: Double { pendingLevel ?? savedLevel }
+    
+    /// Positif si du liquide a été vapoté, négatif si on en ajoute.
+    private var pendingUse: Double { savedLevel - level }
+    private var hasPendingChange: Bool { abs(pendingUse) >= 0.05 }
     
     var body: some View {
         NavigationStack {
-            ZStack {
-                // Fond qui remplit toute la zone, y compris sous la barre de statut
-                Color.customGroupedBackground
-                    .ignoresSafeArea(.all)
+            GeometryReader { proxy in
+                let topInset = proxy.safeAreaInsets.top
+                let screen = proxy.size.height + topInset
+                // Le tank laisse sa place au panneau : rien ne doit finir sous la barre d'onglets
+                let heroHeight = max(320, min(screen * 0.52, screen - panelHeight))
                 
                 ScrollView {
-                    VStack(spacing: 24) {
-                    // En-tête avec salutation et date (animé)
-                    GeometryReader { geometry in
-                        let offset = geometry.frame(in: .global).minY
-                        let opacity = min(1.0, max(0.0, (offset + 100) / 100))
-                        let yOffset = max(0, -offset * 0.3)
-                        
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Louis,")
-                                .font(.system(size: 28, weight: .bold, design: .rounded))
-                                .foregroundColor(.primary)
-                            
-                            Text(formattedDate)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundColor(.secondary)
+                    VStack(spacing: 0) {
+                        TankHero(
+                            level: level,
+                            capacity: capacity,
+                            liquidName: liquidName,
+                            color: liquidColor,
+                            topInset: topInset,
+                            height: heroHeight,
+                            onChange: { pendingLevel = $0 }
+                        ) {
+                            dayHeader
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 8)
-                        .opacity(opacity)
-                        .offset(y: yOffset)
-                        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: offset)
-                    }
-                    .frame(height: 80)
-                    
-                    // --- SECTION TANK (La pièce maîtresse) ---
-                    ZStack {
-                        // Fond de la carte
-                        RoundedRectangle(cornerRadius: 24)
-                            .fill(Color.customSecondaryGroupedBackground)
-                            .shadow(color: Color.black.opacity(0.08), radius: 10, x: 0, y: 5)
+                        .spotlightTag("dashboard_drag_level")
                         
-                        VStack(spacing: 0) {
-                            // Visualisation Liquide - Design moderne et élégant
-                            let gaugeColor: Color = tankLevel == 0 ? .red : .blue
-                            let gaugeGradient: [Color] = tankLevel == 0 ? 
-                                [.red, Color(red: 1.0, green: 0.4, blue: 0.4)] :
-                                [.blue, Color(red: 0.2, green: 0.6, blue: 1.0)]
-                            
-                            VStack(spacing: 16) {
-                                // En-tête avec pourcentage
-                                HStack {
-                                    Text("Niveau du tank")
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .foregroundColor(.primary)
-                                    Spacer()
-                                    Text("\(Int(tankLevel))%")
-                                        .font(.system(size: 28, weight: .bold, design: .rounded))
-                                        .foregroundColor(gaugeColor)
-                                }
-                                .padding(.horizontal, 20)
-                                .padding(.top, 20)
-                                
-                                // Barre de progression moderne avec design élégant
-                                VStack(spacing: 10) {
-                                    GeometryReader { geometry in
-                                        ZStack(alignment: .leading) {
-                                            // Fond de la barre avec effet glassmorphism
-                                            RoundedRectangle(cornerRadius: 20)
-                                                .fill(
-                                                    LinearGradient(
-                                                        colors: [
-                                                            Color.gray.opacity(0.12),
-                                                            Color.gray.opacity(0.08)
-                                                        ],
-                                                        startPoint: .top,
-                                                        endPoint: .bottom
-                                                    )
-                                                )
-                                                .frame(height: 24)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 20)
-                                                        .stroke(Color.gray.opacity(0.2), lineWidth: 1)
-                                                )
-                                            
-                                            // Barre de progression avec dégradé moderne
-                                            RoundedRectangle(cornerRadius: 20)
-                                                .fill(
-                                                    LinearGradient(
-                                                        colors: gaugeGradient,
-                                                        startPoint: .leading,
-                                                        endPoint: .trailing
-                                                    )
-                                                )
-                                                .frame(width: max(24, geometry.size.width * max(0.02, tankLevel / 100)), height: 24)
-                                                .shadow(color: gaugeColor.opacity(0.4), radius: 8, x: 0, y: 4)
-                                                .overlay(
-                                                    // Effet de brillance
-                                                    RoundedRectangle(cornerRadius: 20)
-                                                        .fill(
-                                                            LinearGradient(
-                                                                colors: [
-                                                                    Color.white.opacity(0.3),
-                                                                    Color.clear
-                                                                ],
-                                                                startPoint: .topLeading,
-                                                                endPoint: .bottomTrailing
-                                                            )
-                                                        )
-                                                        .frame(width: max(24, geometry.size.width * max(0.02, tankLevel / 100)), height: 24)
-                                                )
-                                                .animation(.spring(response: 0.5, dampingFraction: 0.7), value: tankLevel)
-                                        }
-                                    }
-                                    .frame(height: 24)
-                                    
-                                    // Capacité en dessous
-                                    HStack {
-                                        Text(dataManager.tankState.currentAmount.formattedVolume())
-                                            .font(.system(size: 17, weight: .semibold))
-                                            .foregroundColor(.primary)
-                                        Text("/")
-                                            .font(.system(size: 15))
-                                            .foregroundColor(.secondary)
-                                        Text(dataManager.settings.tankCapacity.formattedVolume())
-                                            .font(.system(size: 15))
-                                            .foregroundColor(.secondary)
-                                    }
-                                }
-                                .padding(.horizontal, 20)
-                            }
-                            .padding(.top, 16)
-                            .padding(.bottom, 12)
-                            
-                            // Boutons d'action
-                            HStack(spacing: 15) {
-                                if !dataManager.tankState.isEmpty {
-                                    Button(action: {}) {
-                                        Label("Vider", systemImage: "trash")
-                                            .font(.system(size: 14, weight: .medium))
-                                            .foregroundColor(.red)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 12)
-                                            .background(Color.red.opacity(0.1))
-                                            .cornerRadius(12)
-                                    }
-                                    .simultaneousGesture(
-                                        TapGesture()
-                                            .onEnded { _ in
-                                                // Appui court : vider complètement
-                                                let generator = UIImpactFeedbackGenerator(style: .medium)
-                                                generator.impactOccurred()
-                                                dataManager.emptyTank()
-                                            }
-                                    )
-                                    .simultaneousGesture(
-                                        LongPressGesture(minimumDuration: 0.5)
-                                            .onEnded { _ in
-                                                // Appui long : ouvrir le panneau
-                                                let generator = UIImpactFeedbackGenerator(style: .heavy)
-                                                generator.impactOccurred()
-                                                showingEmptySheet = true
-                                            }
-                                    )
-                                }
-                                
-                                Button(action: {}) {
-                                    Label(dataManager.tankState.isEmpty ? "Remplir" : "Ajouter", systemImage: "drop.fill")
-                                        .font(.system(size: 14, weight: .bold))
-                                        .foregroundColor(.white)
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.vertical, 12)
-                                        .background(Color.blue)
-                                        .cornerRadius(12)
-                                        .shadow(color: .blue.opacity(0.3), radius: 5, x: 0, y: 3)
-                                }
-                                .simultaneousGesture(
-                                    TapGesture()
-                                        .onEnded { _ in
-                                            // Appui court : remplir complètement
-                                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                                            generator.impactOccurred()
-                                            dataManager.fillTankDirectly()
-                                        }
-                                )
-                                .simultaneousGesture(
-                                    LongPressGesture(minimumDuration: 0.5)
-                                        .onEnded { _ in
-                                            // Appui long : ouvrir le panneau
-                                            let generator = UIImpactFeedbackGenerator(style: .heavy)
-                                            generator.impactOccurred()
-                                            showingFillSheet = true
-                                        }
-                                )
-                            }
-                            .padding(20)
-                        }
-                    }
-                    .padding(.horizontal)
-                    
-                    // --- INDICATEUR OBJECTIF QUOTIDIEN ---
-                    if let goal = dataManager.settings.dailyConsumptionGoal, goal > 0 {
-                        DailyGoalIndicatorCard()
-                            .environmentObject(dataManager)
-                            .padding(.horizontal)
-                    }
-                    
-                    // --- SECTION STATS (Grille unifiée) ---
-                    VStack(alignment: .leading, spacing: 15) {
-                        Text("Aujourd'hui")
-                            .font(.system(size: 20, weight: .bold))
-                            .padding(.horizontal)
-                        
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 15) {
-                            Button {
-                                NotificationCenter.default.post(name: NSNotification.Name("NavigateToConsumptionTab"), object: nil)
-                            } label: {
-                                StatCard(
-                                    icon: "chart.bar.fill",
-                                    color: .purple,
-                                    title: "Consommation",
-                                    value: todayConsumptionValue.formattedVolume()
-                                )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                            
-                            NavigationLink {
-                                CoilChangeDateEditView()
-                                    .environmentObject(dataManager)
-                            } label: {
-                                StatCard(
-                                    icon: "bolt.fill",
-                                    color: .orange,
-                                    title: "Résistance",
-                                    value: dataManager.daysSinceLastResistanceChange().map { "\($0)j" } ?? "N/A"
-                                )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                            
-                            Button {
-                                NotificationCenter.default.post(name: NSNotification.Name("NavigateToConsumptionTab"), object: nil)
-                                NotificationCenter.default.post(name: NSNotification.Name("SetConsumptionPeriod"), object: 7)
-                            } label: {
-                                StatCard(
-                                    icon: "calendar",
-                                    color: .pink,
-                                    title: "Moyenne (7j)",
-                                    value: dataManager.averageDailyConsumption(days: 7).formattedVolume()
-                                )
-                            }
-                            .buttonStyle(PlainButtonStyle())
-                            
-                            // Carte objectif hebdomadaire à côté de "Moyenne (7j)"
-                            if let weeklyGoal = dataManager.settings.weeklyConsumptionGoal, weeklyGoal > 0 {
-                                WeeklyGoalStatCard()
-                                    .environmentObject(dataManager)
-                            }
-                        }
-                        .padding(.horizontal)
-                    }
-                    
-                    // Quick Actions
-                    VStack(alignment: .leading, spacing: 15) {
-                        Text("Actions rapides")
-                            .font(.system(size: 20, weight: .bold))
-                            .padding(.horizontal)
-                        
-                        QuickActionsSection()
-                            .environmentObject(dataManager)
-                            .padding(.horizontal)
-                    }
-                    
-                    // Alertes et notifications
-                    AlertsSection()
-                        .environmentObject(dataManager)
-                        .padding(.horizontal)
-                        .padding(.bottom, 30)
+                        panel
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
                     }
                 }
+                .scrollBounceBehavior(.basedOnSize)
+                .ignoresSafeArea(edges: .top)
+                .background(Theme.surface.ignoresSafeArea())
             }
-            .toolbarBackground(.hidden, for: .navigationBar)
-            .toolbarBackground(Color.customGroupedBackground, for: .navigationBar)
-            .background(Color.customGroupedBackground.ignoresSafeArea(.all))
-            .preferredColorScheme(nil) // Utiliser le schéma de couleur du système
-            .sheet(isPresented: $showingFillSheet) {
-                FillTankSheet()
-                    .environmentObject(dataManager)
-            }
-            .sheet(isPresented: $showingEmptySheet) {
-                EmptyTankSheet()
-                    .environmentObject(dataManager)
-            }
-            .onAppear {
-                refreshDate = Date()
-                currentDate = Date()
-                updateTodayConsumptionValue()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                // Rafraîchir quand l'app devient active (au cas où le jour aurait changé)
-                let calendar = Calendar.current
-                let now = Date()
-                if !calendar.isDate(refreshDate, inSameDayAs: now) {
-                    refreshDate = now
-                    updateTodayConsumptionValue() // Mettre à jour si le jour a changé
-                }
-                currentDate = now
-                updateTodayConsumptionValue()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("QuickActionPerformed"))) { _ in
-                refreshDate = Date()
-                currentDate = Date()
-                updateTodayConsumptionValue()
-            }
-            .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
-                // Vérifier chaque minute si le jour a changé
-                let calendar = Calendar.current
-                let now = Date()
-                let dayChanged = !calendar.isDate(refreshDate, inSameDayAs: now)
-                
-                if dayChanged {
-                    refreshDate = now
-                    updateTodayConsumptionValue() // Mettre à jour si le jour a changé
-                }
-                
-                // Toujours mettre à jour la date pour l'affichage (au cas où le jour aurait changé)
-                if dayChanged || !calendar.isDate(currentDate, inSameDayAs: now) {
-                    currentDate = now
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-                // Mettre à jour la date quand le jour change (à minuit)
-                let now = Date()
-                refreshDate = now
-                currentDate = now // Mettre à jour la date immédiatement à minuit
-                updateTodayConsumptionValue() // Mettre à jour immédiatement à minuit
-            }
-            .onChange(of: dataManager.liquidConsumptions.count) {
-                // Mettre à jour la consommation quand une nouvelle consommation est ajoutée
-                updateTodayConsumptionValue()
-            }
-            .onChange(of: dataManager.tankState.currentAmount) {
-                // Mettre à jour la consommation quand le tank change (vidage/remplissage)
-                updateTodayConsumptionValue()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("TankStateChanged"))) { _ in
-                // Mettre à jour immédiatement quand le tank change (vidage/remplissage)
-                updateTodayConsumptionValue()
-            }
+            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle("Accueil")
         }
-    }
-}
-
-// MARK: - Tank Status Card
-struct TankStatusCard: View {
-    @EnvironmentObject var dataManager: DataManager
-    @State private var showingFillSheet = false
-    @State private var showingEmptySheet = false
-    
-    var fillPercentage: Double {
-        guard !dataManager.tankState.isEmpty, dataManager.settings.tankCapacity > 0 else { return 0 }
-        return min(dataManager.tankState.currentAmount / dataManager.settings.tankCapacity, 1.0)
-    }
-    
-    var body: some View {
-        VStack(spacing: 16) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tank")
-                        .font(.headline)
-                        .foregroundColor(.secondary)
-                    Text(dataManager.tankState.isEmpty ? "Vide" : "En cours")
-                        .font(.title2)
-                        .fontWeight(.bold)
-                }
-                Spacer()
-                Image(systemName: dataManager.tankState.isEmpty ? "drop" : "drop.fill")
-                    .font(.system(size: 40))
-                    .foregroundColor(dataManager.tankState.isEmpty ? .gray : .blue)
-            }
-            
-            // Barre de progression visuelle
-            if !dataManager.tankState.isEmpty {
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color.gray.opacity(0.2))
-                            .frame(height: 12)
-                        
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(
-                                LinearGradient(
-                                    colors: [.blue, .cyan],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                            )
-                            .frame(width: geometry.size.width * fillPercentage, height: 12)
-                            .animation(.spring(response: 0.5), value: fillPercentage)
-                    }
-                }
-                .frame(height: 12)
-                
-                HStack(spacing: 4) {
-                    Text(String(format: "%.1f ml", dataManager.tankState.currentAmount))
-                        .font(.system(size: 15, weight: .semibold))
-                    Text("/")
-                        .font(.system(size: 14))
-                        .foregroundColor(.secondary)
-                    Text(String(format: "%.1f ml", dataManager.settings.tankCapacity))
-                        .font(.system(size: 14))
-                        .foregroundColor(.secondary)
-                }
-            }
-            
-            if let liquidName = dataManager.tankState.currentLiquidName {
-                Text(liquidName)
-                    .font(.system(size: 14))
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            
-            // Boutons d'action
-            HStack(spacing: 12) {
-                if !dataManager.tankState.isEmpty {
-                    Button(action: {}) {
-                        Label("Vider", systemImage: "trash.fill")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 12)
-                            .background(Color.red)
-                            .cornerRadius(12)
-                    }
-                    .simultaneousGesture(
-                        TapGesture()
-                            .onEnded { _ in
-                                // Appui court : vider complètement
-                                let generator = UIImpactFeedbackGenerator(style: .medium)
-                                generator.impactOccurred()
-                                dataManager.emptyTank()
-                            }
-                    )
-                    .simultaneousGesture(
-                        LongPressGesture(minimumDuration: 0.5)
-                            .onEnded { _ in
-                                // Appui long : ouvrir le panneau
-                                let generator = UIImpactFeedbackGenerator(style: .heavy)
-                                generator.impactOccurred()
-                                showingEmptySheet = true
-                            }
-                    )
-                }
-                
-                Button(action: {}) {
-                    Label(dataManager.tankState.isEmpty ? "Remplir" : "Ajouter", systemImage: "plus.circle.fill")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background(Color.blue)
-                        .cornerRadius(12)
-                }
-                .simultaneousGesture(
-                    TapGesture()
-                        .onEnded { _ in
-                            // Appui court : remplir complètement
-                            let generator = UIImpactFeedbackGenerator(style: .medium)
-                            generator.impactOccurred()
-                            dataManager.fillTankDirectly()
-                        }
-                )
-                .simultaneousGesture(
-                    LongPressGesture(minimumDuration: 0.5)
-                        .onEnded { _ in
-                            // Appui long : ouvrir le panneau
-                            let generator = UIImpactFeedbackGenerator(style: .heavy)
-                            generator.impactOccurred()
-                            showingFillSheet = true
-                        }
-                )
-            }
-        }
-        .padding(20)
-        .background(
-            RoundedRectangle(cornerRadius: 16)
-                .fill(Color.customSecondaryGroupedBackground)
-                .shadow(color: .black.opacity(0.08), radius: 8, x: 0, y: 4)
-        )
-        .sheet(isPresented: $showingFillSheet) {
-            FillTankSheet()
-                .environmentObject(dataManager)
-        }
-        .sheet(isPresented: $showingEmptySheet) {
-            EmptyTankSheet()
-                .environmentObject(dataManager)
-        }
-    }
-}
-
-// MARK: - Quick Stats Grid
-struct QuickStatsGrid: View {
-    @EnvironmentObject var dataManager: DataManager
-    let period: Int
-    
-    var body: some View {
-        LazyVGrid(columns: [
-            GridItem(.flexible(), spacing: 12),
-            GridItem(.flexible(), spacing: 12)
-        ], spacing: 12) {
-            StatCard(
-                icon: "chart.bar.fill",
-                color: .blue,
-                title: "Consommation",
-                value: dataManager.totalConsumption(days: period).formattedVolume()
-            )
-            
-            StatCard(
-                icon: "calendar",
-                color: .green,
-                title: "Moyenne/jour",
-                value: dataManager.averageDailyConsumption(days: period).formattedVolume()
-            )
-            
-            StatCard(
-                icon: "bolt.fill",
-                color: .orange,
-                title: "Résistance",
-                value: dataManager.daysSinceLastResistanceChange().map { "\($0)j" } ?? "N/A"
-            )
-        }
-    }
-}
-
-// Composant réutilisable pour les petites cartes
-struct StatCard: View {
-    let icon: String
-    let color: Color
-    let title: String
-    let value: String
-    
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 10) {
-                Image(systemName: icon)
-                    .foregroundColor(color)
-                    .font(.system(size: 20))
-                    .padding(8)
-                    .background(color.opacity(0.1))
-                    .clipShape(Circle())
-                
-                VStack(alignment: .leading) {
-                    Text(title)
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                    Text(value)
-                        .font(.system(size: 18, weight: .bold))
-                }
-            }
-            Spacer()
-        }
-        .padding()
-        .background(Color.customSecondaryGroupedBackground)
-        .cornerRadius(16)
-        .shadow(color: Color.black.opacity(0.03), radius: 2, x: 0, y: 2)
-    }
-}
-
-// MARK: - Weekly Goal Stat Card
-struct WeeklyGoalStatCard: View {
-    @EnvironmentObject var dataManager: DataManager
-    @State private var refreshDate = Date()
-    @State private var currentWeeklyConsumption: Double = 0
-    
-    var weeklyConsumption: Double {
-        return currentWeeklyConsumption
-    }
-    
-    private func updateWeeklyConsumption() {
-        currentWeeklyConsumption = dataManager.currentWeekConsumption()
-    }
-    
-    var weeklyGoal: Double {
-        dataManager.settings.weeklyConsumptionGoal ?? 0
-    }
-    
-    var progress: Double {
-        guard weeklyGoal > 0 else { return 0 }
-        return weeklyConsumption / weeklyGoal
-    }
-    
-    var displayProgress: Double {
-        return min(1.0, progress)
-    }
-    
-    var progressColor: Color {
-        if progress > 1.0 {
-            return .red
-        } else if progress >= 1.0 {
-            return .green
-        } else if progress >= 0.75 {
-            return .orange
-        } else {
-            return .blue
-        }
-    }
-    
-    var body: some View {
-        NavigationLink {
-            GoalHistoryView(initialDays: 7)
-                .environmentObject(dataManager)
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 10) {
-                    Image(systemName: "calendar.badge.clock")
-                        .foregroundColor(progressColor)
-                        .font(.system(size: 20))
-                        .padding(8)
-                        .background(progressColor.opacity(0.1))
-                        .clipShape(Circle())
-                    
-                    VStack(alignment: .leading) {
-                        Text("Objectif (7j)")
-                            .font(.system(size: 12))
-                            .foregroundColor(.secondary)
-                        Text("\(weeklyConsumption.formattedVolume()) / \(weeklyGoal.formattedVolume())")
-                            .font(.system(size: 18, weight: .bold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.7)
-                    }
-                }
-                Spacer()
-            }
-            .padding()
-            .background(Color.customSecondaryGroupedBackground)
-            .cornerRadius(16)
-            .shadow(color: Color.black.opacity(0.03), radius: 2, x: 0, y: 2)
-        }
-        .buttonStyle(PlainButtonStyle())
-        .onAppear {
-            refreshDate = Date()
-            updateWeeklyConsumption()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            updateWeeklyConsumption()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("TankStateChanged"))) { _ in
-            updateWeeklyConsumption()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("QuickActionPerformed"))) { _ in
-            refreshDate = Date()
-            updateWeeklyConsumption()
-        }
-        .onReceive(Timer.publish(every: 300, on: .main, in: .common).autoconnect()) { _ in
-            updateWeeklyConsumption()
-        }
-    }
-}
-
-// MARK: - Mini Consumption Chart
-struct MiniConsumptionChart: View {
-    @EnvironmentObject var dataManager: DataManager
-    let period: Int
-    
-    var dataPoints: [(date: Date, amount: Double)] {
-        dataManager.consumptionDataPoints(days: period)
-    }
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Évolution")
-                    .font(.system(size: 17, weight: .semibold))
-            }
-            
-            if dataPoints.isEmpty {
-                Text("Aucune donnée disponible")
-                    .font(.system(size: 14))
-                    .foregroundColor(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 40)
-            } else {
-                MiniChartView(dataPoints: dataPoints)
-                    .frame(height: 120)
-            }
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.customSecondaryGroupedBackground)
-                .shadow(color: .black.opacity(0.05), radius: 5, x: 0, y: 2)
-        )
-    }
-}
-
-struct MiniChartView: View {
-    let dataPoints: [(date: Date, amount: Double)]
-    
-    var maxAmount: Double {
-        dataPoints.map { $0.amount }.max() ?? 1
-    }
-    
-    var body: some View {
-        GeometryReader { geometry in
-            let barWidth = geometry.size.width / CGFloat(max(dataPoints.count, 1))
-            
-            HStack(alignment: .bottom, spacing: 2) {
-                ForEach(Array(dataPoints.enumerated()), id: \.offset) { index, point in
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(
-                            LinearGradient(
-                                colors: [.blue, .cyan],
-                                startPoint: .bottom,
-                                endPoint: .top
-                            )
-                        )
-                        .frame(
-                            width: max(2, barWidth - 2),
-                            height: max(4, CGFloat(point.amount / maxAmount) * geometry.size.height)
-                        )
-                }
-            }
-        }
-    }
-}
-
-// MARK: - Quick Actions
-struct QuickActionsSection: View {
-    @EnvironmentObject var dataManager: DataManager
-    @State private var showingResistanceChangeAlert = false
-    
-    var body: some View {
-        HStack(spacing: 12) {
-            NavigationLink {
-                PredictionsView()
-                    .environmentObject(dataManager)
-            } label: {
-                QuickActionButtonContent(
-                    icon: "chart.line.uptrend.xyaxis",
-                    title: "Prédictions",
-                    color: .purple
-                )
-            }
-            .buttonStyle(.plain)
-            
-            NavigationLink {
-                HistoryView()
-                    .environmentObject(dataManager)
-            } label: {
-                QuickActionButtonContent(
-                    icon: "clock.fill",
-                    title: "Historique",
-                    color: .blue
-                )
-            }
-            .buttonStyle(.plain)
-            
-            QuickActionButton(
-                icon: "bolt.fill",
-                title: "Résistance",
-                color: .green,
-                action: {
-                    dataManager.recordResistanceChange()
-                    showingResistanceChangeAlert = true
-                }
-            )
-        }
-        .alert("Résistance changée", isPresented: $showingResistanceChangeAlert) {
-            Button("D'accord", role: .cancel) { }
+        .confirmationDialog(
+            "Il reste \(savedLevel.formattedVolume()) dans le tank",
+            isPresented: $showingRefillDialog,
+            titleVisibility: .visible
+        ) {
+            Button("Fini : enregistrer \(savedLevel.formattedVolume()) et remplir") { refill(recordRemaining: true) }
+            Button("Compléter sans rien enregistrer") { refill(recordRemaining: false) }
+            Button("Annuler", role: .cancel) { }
         } message: {
-            Text("Le changement de résistance a été enregistré")
+            Text("Avez-vous vapoté ce reste ?")
         }
+        .sheet(isPresented: $showingFirstLiquid, onDismiss: fillWithFirstLiquid) {
+            LiquidFormView().environmentObject(dataManager)
+        }
+        .sheet(isPresented: $showingLiquidPicker) {
+            LiquidPickerSheet()
+                .environmentObject(dataManager)
+        }
+        .onAppear(perform: handleRefillRequest)
+        .onChange(of: dataManager.refillRequested) { handleRefillRequest() }
+        .onChange(of: dataManager.tankState.currentAmount) { pendingLevel = nil }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            followNewDayIfNeeded()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+            followNewDayIfNeeded()
+        }
+        .coachMarks(ScreenCoachMarks.dashboard)
     }
-}
-
-struct QuickActionButton: View {
-    let icon: String
-    let title: String
-    let color: Color
-    let action: () -> Void
     
-    var body: some View {
+    // MARK: Date
+    
+    private var dayHeader: some View {
+        HStack {
+            dayButton("chevron.left", label: "Jour précédent") { shiftDay(by: -1) }
+            Spacer()
+            Text(dayTitle)
+                .font(.headline)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            dayButton("chevron.right", label: "Jour suivant") { shiftDay(by: 1) }
+                .disabled(isViewingToday)
+                .opacity(isViewingToday ? 0.3 : 1)
+        }
+        .foregroundStyle(Theme.ink)
+    }
+    
+    private func dayButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            QuickActionButtonContent(icon: icon, title: title, color: color)
-        }
-    }
-}
-
-struct QuickActionButtonContent: View {
-    let icon: String
-    let title: String
-    let color: Color
-    
-    var body: some View {
-        VStack(spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 24))
-                .foregroundColor(color)
-            Text(title)
-                .font(.system(size: 12))
-                .foregroundColor(.primary)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.customSecondaryGroupedBackground)
-                .shadow(color: .black.opacity(0.06), radius: 6, x: 0, y: 3)
-        )
-    }
-}
-
-// MARK: - Alerts Section
-struct AlertsSection: View {
-    @EnvironmentObject var dataManager: DataManager
-    
-    var hasAlerts: Bool {
-        dataManager.hasLowStock()
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
     }
     
-    var lowStockItems: (liquids: [Liquid], resistances: [Resistance], cottons: [Cotton]) {
-        dataManager.checkLowStock()
+    /// Après l'ajout du tout premier liquide, il remplit le tank vide (ou nomme ce qui s'y trouve).
+    private func fillWithFirstLiquid() {
+        guard let liquid = dataManager.liquids.first, dataManager.currentLiquid == nil else { return }
+        if savedLevel > 0 {
+            dataManager.setTankLiquid(liquid)
+        } else {
+            dataManager.refillTank(with: liquid, recordRemaining: false)
+        }
     }
     
-    var lowStockMessage: String {
-        let (liquids, resistances, cottons) = lowStockItems
-        var items: [String] = []
-        
-        if !liquids.isEmpty {
-            let count = liquids.count
-            items.append("Liquide\(count > 1 ? "s" : "") (\(count))")
-        }
-        
-        if !resistances.isEmpty {
-            let resistanceNames = resistances.map { "\($0.brand) \($0.model)" }
-            items.append(contentsOf: resistanceNames)
-        }
-        
-        if !cottons.isEmpty {
-            items.append("Cotons")
-        }
-        
-        return items.isEmpty ? "Stock bas détecté" : "Stock bas: \(items.joined(separator: ", "))"
+    private func shiftDay(by value: Int) {
+        guard let date = Calendar.current.date(byAdding: .day, value: value, to: currentDate) else { return }
+        currentDate = min(date, Date())
     }
     
-    var body: some View {
-        Group {
-            if hasAlerts && dataManager.hasLowStock() {
+    /// À minuit, ou au retour dans l'app, suit le jour courant si on le regardait.
+    private func followNewDayIfNeeded() {
+        let calendar = Calendar.current
+        guard !calendar.isDateInToday(referenceDay) else { return }
+        if calendar.isDate(currentDate, inSameDayAs: referenceDay) {
+            currentDate = Date()
+        }
+        referenceDay = Date()
+    }
+    
+    // MARK: Liquide
+    
+    private var liquidName: String {
+        if let liquid = dataManager.currentLiquid {
+            return [liquid.name, liquid.strengthText ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        }
+        return dataManager.tankState.currentLiquidName ?? "Liquide non précisé"
+    }
+    
+    private var liquidColor: Color {
+        guard let liquid = dataManager.currentLiquid else { return Theme.unknownLiquid }
+        return LiquidColorHelper.tankColor(from: liquid.colorName)
+    }
+    
+    // MARK: Panneau
+    
+    private var panel: some View {
+        VStack(spacing: 0) {
+            actions
+                .padding(.top, 16)
+                .spotlightTag("dashboard_refill")
+            
+            todaySection
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+                .spotlightTag("dashboard_tap_stats")
+            
+            weekRow
+            
+            NavigationLink {
+                CoilChangeDateEditView()
+                    .environmentObject(dataManager)
+            } label: {
+                FactRow(title: "Résistance", value: resistanceText, valueColor: resistanceIsDue ? Theme.warning : Theme.ink, showsChevron: true)
+            }
+            .buttonStyle(.plain)
+            
+            if let lowStockText {
                 NavigationLink {
                     LowStockView()
                         .environmentObject(dataManager)
                 } label: {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundColor(.orange)
-                            Text("Alertes")
-                                .font(.system(size: 17, weight: .semibold))
-                            Spacer()
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12))
-                                .foregroundColor(.secondary)
-                        }
-                        
-                        AlertRow(
-                            icon: "exclamationmark.triangle.fill",
-                            message: lowStockMessage,
-                            color: .orange,
-                            showChevron: false
-                        )
-                    }
-                    .padding(16)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color.orange.opacity(0.1))
-                    )
+                    FactRow(title: "Stock bas", value: lowStockText, valueColor: Theme.warning, showsChevron: true)
                 }
                 .buttonStyle(.plain)
-            } else {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(.orange)
-                        Text("Alertes")
-                            .font(.system(size: 17, weight: .semibold))
-                    }
-                    
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundColor(.green)
-                        Text("Aucune alerte")
-                            .font(.system(size: 14))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                    }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 24)
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface)
+    }
+    
+    /// Côte à côte, ou empilés en très grands caractères.
+    private var actionLayout: AnyLayout {
+        typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+    }
+    
+    @ViewBuilder
+    private var actions: some View {
+        if hasPendingChange {
+            actionLayout {
+                Button(pendingUse > 0
+                       ? "Enregistrer \(pendingUse.formattedVolume())"
+                       : "Ajouter \((-pendingUse).formattedVolume())", action: savePendingLevel)
+                    .buttonStyle(PrimaryButtonStyle())
+                Button("Annuler") {
+                    withAnimation(.snappy) { pendingLevel = nil }
                 }
-                .padding(16)
-                .background(
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Color.green.opacity(0.1))
-                )
+                .buttonStyle(SecondaryButtonStyle())
             }
-        }
-    }
-}
-
-struct AlertRow: View {
-    let icon: String
-    let message: String
-    let color: Color
-    var showChevron: Bool = false
-    
-    var body: some View {
-        HStack(spacing: 8) {
-            Image(systemName: icon)
-                .foregroundColor(color)
-            Text(message)
-                .font(.system(size: 14))
-            Spacer()
-            if showChevron {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12))
-                    .foregroundColor(.secondary)
-            }
-        }
-    }
-}
-
-// MARK: - Quick Predictions
-struct QuickPredictionsSection: View {
-    @EnvironmentObject var dataManager: DataManager
-    
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Prédictions")
-                .font(.system(size: 17, weight: .semibold))
-                .padding(.horizontal, 4)
-            
-            if let days = dataManager.estimatedDaysUntilResistanceChange() {
-                PredictionRow(
-                    icon: "bolt.fill",
-                    title: "Prochain changement",
-                    value: "\(days) jour\(days > 1 ? "s" : "")",
-                    color: .orange
-                )
-            }
-            
-            if let days = dataManager.estimatedDaysUntilLiquidRunsOut() {
-                PredictionRow(
-                    icon: "drop.fill",
-                    title: "Liquides épuisés",
-                    value: "\(days) jour\(days > 1 ? "s" : "")",
-                    color: .blue
-                )
-            }
-        }
-        .padding(16)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color.customBackground)
-                .shadow(color: .black.opacity(0.05), radius: 5, x: 0, y: 2)
-        )
-    }
-}
-
-struct PredictionRow: View {
-    let icon: String
-    let title: String
-    let value: String
-    let color: Color
-    
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .foregroundColor(color)
-                .frame(width: 24)
-            
-            Text(title)
-                .font(.system(size: 14))
-                .foregroundColor(.secondary)
-            
-            Spacer()
-            
-            Text(value)
-                .font(.system(size: 14, weight: .semibold))
-        }
-    }
-}
-
-// MARK: - Daily Goal Indicator Card
-struct DailyGoalIndicatorCard: View {
-    @EnvironmentObject var dataManager: DataManager
-    @State private var showingGoalsSheet = false
-    @State private var refreshDate = Date()
-    @State private var currentConsumption: Double = 0
-    
-    var todayConsumption: Double {
-        return currentConsumption
-    }
-    
-    private func updateConsumption() {
-        currentConsumption = dataManager.todayConsumption()
-    }
-    
-    var dailyGoal: Double {
-        dataManager.settings.dailyConsumptionGoal ?? 0
-    }
-    
-    var progress: Double {
-        guard dailyGoal > 0 else { return 0 }
-        return todayConsumption / dailyGoal // Permet les valeurs > 1.0 pour détecter le dépassement
-    }
-    
-    var displayProgress: Double {
-        return min(1.0, progress) // Pour l'affichage de la barre (max 100%)
-    }
-    
-    var progressColor: Color {
-        if progress > 1.0 {
-            return .red // Dépassé
-        } else if progress >= 1.0 {
-            return .green // Atteint exactement
-        } else if progress >= 0.75 {
-            return .orange
         } else {
-            return .blue
+            actionLayout {
+                if dataManager.liquids.isEmpty {
+                    Button("Ajouter mon liquide") { showingFirstLiquid = true }
+                        .buttonStyle(PrimaryButtonStyle())
+                }
+                Button("Remplir") {
+                    if savedLevel > 0 {
+                        showingRefillDialog = true
+                    } else {
+                        refill(recordRemaining: false)
+                    }
+                }
+                .buttonStyle(FillButtonStyle(isPrimary: !dataManager.liquids.isEmpty))
+                .fixedSize(horizontal: dataManager.liquids.isEmpty && !typeSize.isAccessibilitySize, vertical: false)
+                if !dataManager.liquids.isEmpty {
+                    Button { showingLiquidPicker = true } label: {
+                        Text("Changer de liquide")
+                            .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : nil)
+                    }
+                    .buttonStyle(SecondaryButtonStyle())
+                    .fixedSize(horizontal: !typeSize.isAccessibilitySize, vertical: false)
+                }
+            }
         }
     }
     
-    var body: some View {
-        Button(action: { showingGoalsSheet = true }) {
-            HStack(spacing: 12) {
-                // Icône discrète
-                Image(systemName: "target")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(progressColor)
-                    .frame(width: 20)
-                
-                // Informations compactes
-                HStack(spacing: 6) {
-                    Text(String(format: "%.1f", todayConsumption))
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(.primary)
-                    Text("/")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                    Text(dailyGoal.formattedVolume())
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
+    private var todaySection: some View {
+        let amount = dataManager.consumptionForDate(currentDate)
+        let goal = dataManager.dailyGoal(on: currentDate) ?? 0
+        let isOver = goal > 0 && amount > goal
+        
+        return NavigationLink {
+            GoalsView()
+                .environmentObject(dataManager)
+        } label: {
+            VStack(spacing: 8) {
+                let layout = typeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+                layout {
+                    Text(isViewingToday ? "Aujourd’hui" : "Ce jour-là")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text(amount.formattedVolume())
+                        .fontWeight(.bold)
+                        .foregroundStyle(isOver ? Theme.warning : Theme.ink)
+                    + Text(goal > 0 ? " sur \(goal.formattedVolume())" : "")
+                        .foregroundStyle(Theme.muted)
                 }
+                .font(.callout)
                 
-                Spacer()
-                
-                // Barre de progression discrète
-                GeometryReader { geometry in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(Color.gray.opacity(0.12))
-                            .frame(height: 4)
-                        
-                        RoundedRectangle(cornerRadius: 3)
-                            .fill(progressColor)
-                            .frame(width: max(4, geometry.size.width * max(0.02, displayProgress)), height: 4)
-                            .animation(.spring(response: 0.5, dampingFraction: 0.7), value: displayProgress)
+                if goal > 0 {
+                    GeometryReader { geometry in
+                        Capsule()
+                            .fill(Theme.line)
+                            .overlay(alignment: .leading) {
+                                Capsule()
+                                    .fill(isOver ? Theme.barOver : Theme.ink)
+                                    .frame(width: geometry.size.width * min(1, amount / goal))
+                            }
                     }
+                    .frame(height: 8)
+                    .accessibilityHidden(true)
                 }
-                .frame(width: 60, height: 4)
                 
-                // Pourcentage discret
-                Text(progress > 1.0 ? "\(Int(progress * 100))%" : "\(Int(displayProgress * 100))%")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(progressColor)
-                    .frame(width: 45, alignment: .trailing)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                if isOver {
+                    Text("\((amount - goal).formattedVolume()) au-dessus de l’objectif")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.warning)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color.customSecondaryGroupedBackground.opacity(0.5))
+            .foregroundStyle(Theme.ink)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Ouvre les objectifs")
+    }
+    
+    private var weekRow: some View {
+        let amount = dataManager.currentWeekConsumption()
+        let goal = dataManager.weeklyGoal() ?? 0
+        return NavigationLink {
+            GoalHistoryView(initialDays: 7)
+                .environmentObject(dataManager)
+        } label: {
+            FactRow(
+                title: "Cette semaine",
+                value: goal > 0 ? "\(amount.formattedVolume()) sur \(goal.formattedNumber())" : amount.formattedVolume(),
+                valueColor: goal > 0 && amount > goal ? Theme.warning : Theme.ink,
+                showsChevron: true
             )
         }
-        .sheet(isPresented: $showingGoalsSheet) {
-            NavigationStack {
-                GoalsView()
-                    .environmentObject(dataManager)
-            }
-        }
-        .onAppear {
-            refreshDate = Date()
-            updateConsumption()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            // Rafraîchir quand l'app devient active (au cas où le jour aurait changé)
-            let calendar = Calendar.current
-            let now = Date()
-            if !calendar.isDate(refreshDate, inSameDayAs: now) {
-                refreshDate = now
-                updateConsumption()
+        .buttonStyle(.plain)
+    }
+    
+    private var resistanceIsDue: Bool {
+        dataManager.estimatedDaysUntilResistanceChange() == 0
+    }
+    
+    private var resistanceText: String {
+        guard let age = dataManager.daysSinceLastResistanceChange(),
+              let left = dataManager.estimatedDaysUntilResistanceChange() else { return "À renseigner" }
+        let ageText = "\(age) jour\(age > 1 ? "s" : "")"
+        return left == 0 ? "\(ageText), à changer" : "\(ageText), encore \(left)"
+    }
+    
+    private var lowStockText: String? {
+        let low = dataManager.checkLowStock()
+        var parts: [String] = []
+        if !low.liquids.isEmpty { parts.append("\(low.liquids.count) liquide\(low.liquids.count > 1 ? "s" : "")") }
+        if !low.resistances.isEmpty { parts.append("résistances") }
+        if !low.cottons.isEmpty { parts.append("cotons") }
+        guard !parts.isEmpty else { return nil }
+        let text = parts.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+    
+    // MARK: Actions
+    
+    private func savePendingLevel() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.snappy) {
+            if pendingUse > 0 {
+                // Un tank à zéro est vidé complètement, sans reste d'arrondi
+                dataManager.emptyTank(amount: level < 0.05 ? nil : pendingUse)
             } else {
-                updateConsumption()
+                dataManager.addToTank(amount: -pendingUse)
+            }
+            pendingLevel = nil
+        }
+    }
+    
+    private func refill(recordRemaining: Bool) {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        withAnimation(.snappy(duration: 0.6)) {
+            pendingLevel = nil
+            dataManager.refillTank(recordRemaining: recordRemaining)
+        }
+    }
+    
+    private func handleRefillRequest() {
+        guard dataManager.refillRequested else { return }
+        dataManager.refillRequested = false
+        showingRefillDialog = true
+    }
+}
+
+// MARK: - Le tank
+
+struct TankHero<Header: View>: View {
+    let level: Double
+    let capacity: Double
+    let liquidName: String
+    let color: Color
+    let topInset: CGFloat
+    let height: CGFloat
+    let onChange: (Double) -> Void
+    @ViewBuilder let header: () -> Header
+    
+    @State private var dragStart: Double?
+    @ScaledMetric(relativeTo: .largeTitle) private var numberSize: CGFloat = 72
+    
+    private var fullY: CGFloat { topInset + 72 }
+    
+    private func yPosition(of amount: Double) -> CGFloat {
+        height - CGFloat(min(max(amount / capacity, 0), 1)) * (height - fullY)
+    }
+    
+    private var surfaceY: CGFloat { yPosition(of: level) }
+    private var numberFitsInLiquid: Bool { height - surfaceY > min(numberSize, 92) + 78 }
+    
+    /// Au plus une dizaine de graduations, quelle que soit la capacité.
+    private var graduations: [Double] {
+        let step: Double = capacity <= 2 ? 0.5 : (capacity <= 6 ? 1 : 2)
+        return Array(stride(from: step, to: capacity - 0.01, by: step))
+    }
+    
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Theme.ground
+            
+            if level > 0 {
+                LiquidFill(color: color)
+                    .frame(height: max(height - surfaceY, 1))
+                    .offset(y: surfaceY)
+            }
+            
+            ForEach(graduations, id: \.self) { mark in
+                let y = yPosition(of: mark)
+                HStack(spacing: 8) {
+                    Rectangle().frame(width: 14, height: 2)
+                    Text(mark.formattedNumber()).font(.footnote.weight(.semibold))
+                }
+                .foregroundStyle(y > surfaceY + 10 ? Color.white : Theme.muted)
+                .frame(height: 16)
+                .offset(y: y - 8)
+            }
+            .accessibilityHidden(true)
+            
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(level.formattedNumber())
+                        .font(.system(size: min(numberSize, 92), weight: .bold))
+                        .contentTransition(.numericText(value: level))
+                    Text("ml sur \(capacity.formattedNumber())")
+                        .font(.title3.weight(.semibold))
+                }
+                Text(level > 0 ? liquidName : "Tank vide")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(numberFitsInLiquid ? Color.white : Theme.ink)
+            .padding(.leading, 56)
+            .padding(.trailing, numberFitsInLiquid ? 20 : 92) // au-dessus du liquide, la poignée est à la même hauteur
+            .frame(height: numberFitsInLiquid ? height - surfaceY : surfaceY - 18, alignment: numberFitsInLiquid ? .topLeading : .bottomLeading)
+            .offset(y: numberFitsInLiquid ? surfaceY + 14 : 0)
+            .accessibilityHidden(true)
+            
+            header()
+                .padding(.horizontal, 12)
+                .padding(.top, topInset + 4)
+            
+            handle
+        }
+        .frame(height: height)
+        .clipped()
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+    
+    private var handle: some View {
+        Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Color(hex: 0x1B2226))
+            .frame(width: 44, height: 44)
+            .background(.white, in: Circle())
+            .shadow(color: .black.opacity(0.22), radius: 5, y: 2)
+            .padding(14)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = dragStart ?? level
+                        dragStart = start
+                        let delta = Double(-value.translation.height / (height - fullY)) * capacity
+                        update(to: start + delta)
+                    }
+                    .onEnded { _ in dragStart = nil }
+            )
+            .sensoryFeedback(.selection, trigger: dragStart == nil ? -1 : level)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.trailing, 6)
+            .offset(y: min(surfaceY, height - 26) - 36)
+            .accessibilityElement()
+            .accessibilityLabel("Niveau du tank, \(liquidName)")
+            .accessibilityValue("\(level.formattedVolume()) sur \(capacity.formattedVolume())")
+            .accessibilityHint("Ajustez au niveau restant, puis enregistrez")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: update(to: level + 0.1)
+                case .decrement: update(to: level - 0.1)
+                @unknown default: break
+                }
+            }
+    }
+    
+    private func update(to value: Double) {
+        let rounded = (value * 10).rounded() / 10
+        let clamped = min(max(rounded, 0), capacity)
+        if clamped != level { onChange(clamped) }
+    }
+}
+
+/// « Remplir » passe au second plan tant qu'aucun liquide n'est ajouté.
+private struct FillButtonStyle: ButtonStyle {
+    let isPrimary: Bool
+    
+    @ViewBuilder
+    func makeBody(configuration: Configuration) -> some View {
+        if isPrimary {
+            PrimaryButtonStyle().makeBody(configuration: configuration)
+        } else {
+            SecondaryButtonStyle().makeBody(configuration: configuration)
+        }
+    }
+}
+
+// MARK: - Choix du liquide
+
+struct LiquidPickerSheet: View {
+    @EnvironmentObject var dataManager: DataManager
+    @Environment(\.dismiss) private var dismiss
+    @State private var chosen: Liquid?
+    @State private var showingForm = false
+    
+    private var remaining: String { dataManager.tankState.currentAmount.formattedVolume() }
+    
+    /// Celui du tank, puis les favoris, puis les derniers vapotés. Les épuisés ferment la liste.
+    private var sortedLiquids: [Liquid] {
+        let lastUse = Dictionary(dataManager.liquidConsumptions.map { ($0.liquidId, $0.date) }, uniquingKeysWith: max)
+        let currentId = dataManager.tankState.currentLiquidId
+        return dataManager.liquids.sorted { a, b in
+            if (a.id == currentId) != (b.id == currentId) { return a.id == currentId }
+            if (a.volume < 1) != (b.volume < 1) { return b.volume < 1 }
+            if a.isFavorite != b.isFavorite { return a.isFavorite }
+            let useA = lastUse[a.id] ?? .distantPast, useB = lastUse[b.id] ?? .distantPast
+            if useA != useB { return useA > useB }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+    }
+    
+    var body: some View {
+        NavigationStack {
+            ThemedList {
+                Section {
+                    ForEach(sortedLiquids) { liquid in
+                        Button { choose(liquid) } label: {
+                            LiquidRow(liquid: liquid, note: note(for: liquid))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button { showingForm = true } label: {
+                        Label("Ajouter un liquide", systemImage: "plus")
+                            .font(.body.weight(.medium))
+                            .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                    }
+                    .foregroundStyle(Theme.accent)
+                }
+            }
+            .sheet(isPresented: $showingForm) {
+                LiquidFormView().environmentObject(dataManager)
+            }
+            .background(Theme.ground.ignoresSafeArea())
+            .navigationTitle("Quel liquide ?")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuler") { dismiss() }
+                }
+            }
+            .alert(
+                "Il reste \(remaining) dans le tank",
+                isPresented: Binding(get: { chosen != nil }, set: { if !$0 { chosen = nil } }),
+                presenting: chosen
+            ) { liquid in
+                Button("Fini : enregistrer \(remaining) et remplir") {
+                    dataManager.refillTank(with: liquid, recordRemaining: true)
+                    dismiss()
+                }
+                Button("Remplir sans rien enregistrer") {
+                    dataManager.refillTank(with: liquid, recordRemaining: false)
+                    dismiss()
+                }
+                Button("Corriger seulement le liquide") {
+                    dataManager.setTankLiquid(liquid)
+                    dismiss()
+                }
+                Button("Annuler", role: .cancel) { }
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("QuickActionPerformed"))) { _ in
-            refreshDate = Date()
-            updateConsumption()
+    }
+    
+    private func note(for liquid: Liquid) -> String {
+        liquid.id == dataManager.tankState.currentLiquidId && !dataManager.tankState.isEmpty ? "Dans le tank" : liquid.stockText
+    }
+    
+    private func choose(_ liquid: Liquid) {
+        if dataManager.tankState.isEmpty {
+            dataManager.refillTank(with: liquid, recordRemaining: false)
+            dismiss()
+        } else if liquid.id == dataManager.tankState.currentLiquidId {
+            dismiss()
+        } else {
+            chosen = liquid
         }
-        .onReceive(Timer.publish(every: 60, on: .main, in: .common).autoconnect()) { _ in
-            // Vérifier chaque minute si le jour a changé
-            let calendar = Calendar.current
-            let now = Date()
-            if !calendar.isDate(refreshDate, inSameDayAs: now) {
-                refreshDate = now
-                updateConsumption()
+    }
+}
+
+/// Une ligne de liquide : le dosage en évidence, car deux fioles du même goût ne se distinguent que par lui.
+struct LiquidRow: View {
+    let liquid: Liquid
+    let note: String
+    
+    private var subtitle: String {
+        [liquid.brand, note].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    
+    var body: some View {
+        HStack(spacing: 14) {
+            VialShape()
+                .fill(liquid.iconColor)
+                .frame(width: 12, height: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(liquid.name).font(.headline)
+                    if liquid.isFavorite {
+                        Image(systemName: "star.fill")
+                            .font(.caption)
+                            .accessibilityLabel("Favori")
+                    }
+                }
+                Text(subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.muted)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .trailing, spacing: 1) {
+                Text(liquid.nicotineStrength.map { "\($0.formattedNumber()) mg" } ?? "Dosage ?")
+                    .font(liquid.nicotineStrength == nil ? .subheadline : .title3.weight(.bold))
+                    .foregroundStyle(liquid.nicotineStrength == nil ? Theme.muted : Theme.ink)
+                if liquid.isNicotineSalt {
+                    Text("sel")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            .fixedSize()
         }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            // Mise à jour immédiate quand le jour change (à minuit)
-            refreshDate = Date()
-            updateConsumption()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("TankStateChanged"))) { _ in
-            // Mise à jour immédiate quand le tank est vidé ou rempli
-            updateConsumption()
-        }
+        .foregroundStyle(Theme.ink)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
 
 #Preview {
     DashboardView()
         .environmentObject(DataManager.shared)
+        .environmentObject(TutorialManager.shared)
 }
-

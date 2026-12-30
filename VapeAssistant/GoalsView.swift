@@ -5,6 +5,8 @@ struct GoalsView: View {
     @State private var dailyGoalText = ""
     @State private var weeklyGoalText = ""
     @State private var showingEditGoals = false
+    @State private var showingReductionSetup = false
+    @State private var showingReductionStop = false
     @State private var refreshDate = Date()
     
     private var todayConsumption: Double {
@@ -38,10 +40,10 @@ struct GoalsView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 Section {
-                    if let dailyGoal = dataManager.settings.dailyConsumptionGoal {
+                    if let dailyGoal = dataManager.dailyGoal() {
                         GoalCard(
                             title: "Objectif quotidien",
                             goal: dailyGoal,
@@ -53,7 +55,7 @@ struct GoalsView: View {
                     } else {
                         HStack {
                             Text("Aucun objectif quotidien défini")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(Theme.muted)
                             Spacer()
                             Button("Définir") {
                                 showingEditGoals = true
@@ -61,7 +63,7 @@ struct GoalsView: View {
                         }
                     }
                     
-                    if let weeklyGoal = dataManager.settings.weeklyConsumptionGoal {
+                    if let weeklyGoal = dataManager.weeklyGoal() {
                         GoalCard(
                             title: "Objectif hebdomadaire",
                             goal: weeklyGoal,
@@ -74,17 +76,18 @@ struct GoalsView: View {
                     } else {
                         HStack {
                             Text("Aucun objectif hebdomadaire défini")
-                                .foregroundColor(.secondary)
+                                .foregroundColor(Theme.muted)
                             Spacer()
                             Button("Définir") {
                                 showingEditGoals = true
                             }
                         }
                     }
-                } header: {
-                    Text("Objectifs")
                 }
+                
+                ReductionSection(today: refreshDate, showingSetup: $showingReductionSetup, showingStop: $showingReductionStop)
             }
+            .modifier(ReductionPresentations(showingSetup: $showingReductionSetup, showingStop: $showingReductionStop))
             .navigationTitle("Objectifs")
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -93,7 +96,8 @@ struct GoalsView: View {
                             GoalHistoryView()
                                 .environmentObject(dataManager)
                         } label: {
-                            Image(systemName: "clock.fill")
+                            Image(systemName: "clock.arrow.circlepath")
+                                .accessibilityLabel("Historique des objectifs")
                         }
                         
                     Button("Modifier") {
@@ -159,33 +163,33 @@ struct GoalCard: View {
                 Spacer()
                 if isOver {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.warning)
                 }
             }
             
             ProgressView(value: min(progress, 1.0))
-                .tint(isOver ? .orange : .blue)
+                .tint(isOver ? Theme.warning : Theme.accent)
             
             HStack {
-                Text(String(format: "%.1f / %.1f \(unit)", current, goal))
+                Text(String(format: "%.1f / %.1f \(unit)", locale: Locale(identifier: "fr_FR"), current, goal))
                     .font(.subheadline)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.muted)
                 Spacer()
-                Text(String(format: "%.0f%%", progress * 100))
+                Text(String(format: "%.0f %%", locale: Locale(identifier: "fr_FR"), goal > 0 ? current / goal * 100 : 0))
                     .font(.subheadline)
                     .fontWeight(.semibold)
-                    .foregroundColor(isOver ? .orange : .blue)
+                    .foregroundColor(isOver ? Theme.warning : Theme.accent)
             }
             
             // Afficher la date du prochain reset pour l'objectif hebdomadaire
             if let resetDate = resetDate {
                 HStack {
                     Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                    Text("Prochain reset: \(Self.dateFormatter.string(from: resetDate))")
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
+                    Text("Remise à zéro : \(Self.dateFormatter.string(from: resetDate))")
+                        .font(.caption)
+                        .foregroundColor(Theme.muted)
                 }
             }
         }
@@ -202,13 +206,19 @@ struct EditGoalsView: View {
     @State private var dailyGoalEnabled: Bool = false
     @State private var weeklyGoalEnabled: Bool = false
     
+    private var isReducing: Bool { dataManager.settings.reductionPlan != nil }
+    
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
-                    Toggle("Activer l'objectif quotidien", isOn: $dailyGoalEnabled)
+                    if isReducing {
+                        LabeledContent("Objectif quotidien", value: "Suit la réduction")
+                    } else {
+                        Toggle("Activer l'objectif quotidien", isOn: $dailyGoalEnabled)
+                    }
                     
-                    if dailyGoalEnabled {
+                    if dailyGoalEnabled && !isReducing {
                         StepperTextField(
                             title: "Objectif quotidien",
                             value: $dailyGoal,
@@ -220,7 +230,7 @@ struct EditGoalsView: View {
                     
                     Toggle("Activer l'objectif hebdomadaire", isOn: $weeklyGoalEnabled)
                     
-                    if weeklyGoalEnabled {
+                    if weeklyGoalEnabled && !isReducing {
                         StepperTextField(
                             title: "Objectif hebdomadaire",
                             value: $weeklyGoal,
@@ -232,10 +242,12 @@ struct EditGoalsView: View {
                 } header: {
                     Text("Définir les objectifs")
                 } footer: {
-                    Text("Utilisez les boutons +/- ou saisissez directement une valeur (virgule ou point acceptés)")
+                    if isReducing {
+                        Text("Pendant une réduction, l'objectif hebdomadaire est la somme des objectifs de chaque jour.")
+                    }
                 }
             }
-            .navigationTitle("Modifier les objectifs")
+            .navigationTitle("Objectifs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -245,8 +257,10 @@ struct EditGoalsView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Enregistrer") {
-                        dataManager.settings.dailyConsumptionGoal = dailyGoalEnabled ? dailyGoal : nil
-                        dataManager.settings.weeklyConsumptionGoal = weeklyGoalEnabled ? weeklyGoal : nil
+                        if !isReducing {
+                            dataManager.settings.dailyConsumptionGoal = dailyGoalEnabled ? dailyGoal : nil
+                        }
+                        dataManager.settings.weeklyConsumptionGoal = weeklyGoalEnabled ? max(weeklyGoal, 0.1) : nil
                         dataManager.saveDataIfNeeded()
                         dismiss()
                     }

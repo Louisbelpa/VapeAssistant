@@ -10,6 +10,7 @@
 		BB000001 /* VapeAssistantApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000000 /* VapeAssistantApp.swift */; };
 		BB000003 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000002 /* ContentView.swift */; };
 		BB000005 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB000004 /* Assets.xcassets */; };
+		BB000066 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB000067 /* PrivacyInfo.xcprivacy */; };
 		BB000008 /* Preview Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB000007 /* Preview Assets.xcassets */; };
 		BB000010 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000009 /* Models.swift */; };
 		BB000012 /* ConsumptionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000011 /* ConsumptionView.swift */; };
@@ -24,8 +25,13 @@
 		BB000036 /* LowStockView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000035 /* LowStockView.swift */; };
 		BB000041 /* DashboardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000040 /* DashboardView.swift */; };
 		BB000042 /* GoalHistoryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000043 /* GoalHistoryView.swift */; };
+		BB000060 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000061 /* Theme.swift */; };
+		BB000062 /* StockForms.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000063 /* StockForms.swift */; };
+		BB000064 /* ReductionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000065 /* ReductionView.swift */; };
 		BB000044 /* ColorExtensions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000045 /* ColorExtensions.swift */; };
-		BB000046 /* ChallengesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000047 /* ChallengesView.swift */; };
+		BB000046 /* OnboardingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000047 /* OnboardingView.swift */; };
+		BB000048 /* TutorialManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB000049 /* TutorialManager.swift */; };
+ttBB00004A /* TooltipView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00004B /* TooltipView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -33,6 +39,7 @@
 		BB000000 /* VapeAssistantApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VapeAssistantApp.swift; sourceTree = "<group>"; };
 		BB000002 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		BB000004 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB000067 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		BB000007 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		BB000009 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		BB000011 /* ConsumptionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConsumptionView.swift; sourceTree = "<group>"; };
@@ -48,8 +55,12 @@
 		BB000039 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB000040 /* DashboardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DashboardView.swift; sourceTree = "<group>"; };
 		BB000043 /* GoalHistoryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoalHistoryView.swift; sourceTree = "<group>"; };
+		BB000061 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		BB000063 /* StockForms.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StockForms.swift; sourceTree = "<group>"; };
+		BB000065 /* ReductionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReductionView.swift; sourceTree = "<group>"; };
 		BB000045 /* ColorExtensions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ColorExtensions.swift; sourceTree = "<group>"; };
-		BB000047 /* ChallengesView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChallengesView.swift; sourceTree = "<group>"; };
+		BB000047 /* OnboardingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnboardingView.swift; sourceTree = "<group>"; };
+		BB000049 /* TutorialManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TutorialManager.swift; sourceTree = "<group>"; };
 		BBFFFFFF /* Vape Assistant.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "Vape Assistant.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -76,6 +87,7 @@
 			children = (
 				BB000000 /* VapeAssistantApp.swift */,
 				BB000002 /* ContentView.swift */,
+				BB000047 /* OnboardingView.swift */,
 				BB000040 /* DashboardView.swift */,
 				BB000009 /* Models.swift */,
 				BB000011 /* ConsumptionView.swift */,
@@ -83,15 +95,19 @@
 				BB000015 /* SettingsView.swift */,
 				BB000017 /* DataManager.swift */,
 				BB000021 /* DataManagerExtensions.swift */,
+				BB000049 /* TutorialManager.swift */,
 				BB000025 /* HistoryView.swift */,
 				BB000027 /* PredictionsView.swift */,
 				BB000031 /* GoalsView.swift */,
-				BB000047 /* ChallengesView.swift */,
 				BB000043 /* GoalHistoryView.swift */,
+				BB000061 /* Theme.swift */,
+				BB000063 /* StockForms.swift */,
+				BB000065 /* ReductionView.swift */,
 				BB000045 /* ColorExtensions.swift */,
 				BB000033 /* ExportImportView.swift */,
 				BB000035 /* LowStockView.swift */,
 				BB000004 /* Assets.xcassets */,
+				BB000067 /* PrivacyInfo.xcprivacy */,
 				BB000039 /* Info.plist */,
 				BB000006 /* Preview Content */,
 			);
@@ -142,10 +158,11 @@
 			};
 			buildConfigurationList = BBFFFFF6 /* Build configuration list for PBXProject "VapeAssistant" */;
 			compatibilityVersion = "Xcode 14.0";
-			developmentRegion = en;
+			developmentRegion = fr;
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				fr,
 				Base,
 			);
 			mainGroup = BBFFFFF8;
@@ -165,6 +182,7 @@
 			files = (
 				BB000008 /* Preview Assets.xcassets in Resources */,
 				BB000005 /* Assets.xcassets in Resources */,
+				BB000066 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -187,9 +205,13 @@
 				BB000026 /* HistoryView.swift in Sources */,
 				BB000028 /* PredictionsView.swift in Sources */,
 				BB000032 /* GoalsView.swift in Sources */,
-				BB000046 /* ChallengesView.swift in Sources */,
 				BB000042 /* GoalHistoryView.swift in Sources */,
+				BB000060 /* Theme.swift in Sources */,
+				BB000062 /* StockForms.swift in Sources */,
+				BB000064 /* ReductionView.swift in Sources */,
 				BB000044 /* ColorExtensions.swift in Sources */,
+				BB000046 /* OnboardingView.swift in Sources */,
+				BB000048 /* TutorialManager.swift in Sources */,
 				BB000034 /* ExportImportView.swift in Sources */,
 				BB000036 /* LowStockView.swift in Sources */,
 			);
@@ -320,7 +342,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "Vape Assistant.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "\"VapeAssistant/Preview Content\"";
@@ -329,13 +350,10 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VapeAssistant/Info.plist;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSUserNotificationsUsageDescription = "Nous avons besoin de votre autorisation pour vous rappeler de changer votre résistance.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UIApplicationSupportsDocumentBrowser = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait";
-				INFOPLIST_KEY_UISupportsDocumentBrowser = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
@@ -359,7 +377,6 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = "Vape Assistant.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "\"VapeAssistant/Preview Content\"";
@@ -368,13 +385,10 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = VapeAssistant/Info.plist;
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = YES;
-				INFOPLIST_KEY_NSUserNotificationsUsageDescription = "Nous avons besoin de votre autorisation pour vous rappeler de changer votre résistance.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UIApplicationSupportsDocumentBrowser = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
-				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortrait";
-				INFOPLIST_KEY_UISupportsDocumentBrowser = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",

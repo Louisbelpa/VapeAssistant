@@ -28,7 +28,7 @@ extension DataManager {
     
     func estimatedDaysUntilLiquidRunsOut() -> Int? {
         let totalStock = liquids.reduce(0) { $0 + $1.totalVolumeMl }
-        let dailyAvg = averageDailyConsumption(days: 30)
+        let dailyAvg = averageDailyConsumption()
         guard dailyAvg > 0 else { return nil }
         return Int(totalStock / dailyAvg)
     }
@@ -103,13 +103,13 @@ extension DataManager {
     
     // Progression de l'objectif quotidien pour aujourd'hui
     func todayGoalProgress() -> Double? {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return nil }
+        guard let goal = dailyGoal() else { return nil }
         let today = todayConsumption()
         return min(1.0, today / goal)
         }
         
     func dailyGoalProgress() -> Double? {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return nil }
+        guard let goal = dailyGoal() else { return nil }
         let today = todayConsumption() // Utiliser la consommation d'aujourd'hui
         return min(1.0, today / goal)
     }
@@ -156,7 +156,7 @@ extension DataManager {
     }
     
     func weeklyGoalProgress() -> Double? {
-        guard let goal = settings.weeklyConsumptionGoal, goal > 0 else { return nil }
+        guard let goal = weeklyGoal() else { return nil }
         let weekly = currentWeekConsumption()
         return min(1.0, weekly / goal)
     }
@@ -195,13 +195,13 @@ extension DataManager {
     }
     
     func isOverDailyGoal() -> Bool {
-        guard let goal = settings.dailyConsumptionGoal, goal > 0 else { return false }
+        guard let goal = dailyGoal() else { return false }
         let today = todayConsumption() // Utiliser la consommation d'aujourd'hui
         return today > goal
     }
     
     func isOverWeeklyGoal() -> Bool {
-        guard let goal = settings.weeklyConsumptionGoal, goal > 0 else { return false }
+        guard let goal = weeklyGoal() else { return false }
         let weekly = currentWeekConsumption()
         return weekly > goal
     }
@@ -210,11 +210,10 @@ extension DataManager {
     func dailyGoalHistory(days: Int = 30) -> [(date: Date, consumption: Double, goal: Double?, progress: Double?)] {
         var history: [(date: Date, consumption: Double, goal: Double?, progress: Double?)] = []
         let calendar = Calendar.current
-        let goal = settings.dailyConsumptionGoal
-        
         for i in 0..<days {
             guard let date = calendar.date(byAdding: .day, value: -i, to: Date()) else { continue }
             let consumption = consumptionForDate(date)
+            let goal = dailyGoal(on: date)
             let progress: Double?
             if let goal = goal, goal > 0 {
                 progress = consumption / goal // Permettre les valeurs > 1.0 pour les dépassements
@@ -468,7 +467,7 @@ extension DataManager {
             return true
         } catch {
             // Si le décodage échoue, essayer avec une structure partielle (anciens fichiers)
-            // qui pourrait ne pas avoir badges et challenges
+            // qui pourrait ne pas avoir tous les champs actuels
             do {
                 // Créer une structure temporaire pour les anciens formats
                 struct LegacyAppData: Codable {
@@ -479,8 +478,6 @@ extension DataManager {
                     var resistanceChanges: [ResistanceChange]
                     var settings: AppSettings
                     var tankState: TankState
-                    var badges: [Badge]?
-                    var challenges: [Challenge]?
                     var exportDate: Date
                 }
                 
@@ -495,8 +492,6 @@ extension DataManager {
                     resistanceChanges: legacyData.resistanceChanges,
                     settings: legacyData.settings,
                     tankState: legacyData.tankState,
-                    badges: legacyData.badges ?? [],
-                    challenges: legacyData.challenges ?? [],
                     exportDate: legacyData.exportDate
                 )
                 

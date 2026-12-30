@@ -8,13 +8,13 @@ struct LowStockView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 if lowStockItems.liquids.isEmpty && lowStockItems.resistances.isEmpty && lowStockItems.cottons.isEmpty {
                     ContentUnavailableView {
                         Label("Stock suffisant", systemImage: "checkmark.circle.fill")
                     } description: {
-                        Text("Tous vos stocks sont suffisants")
+                        Text("Rien à racheter pour le moment.")
                     }
                 } else {
                     if !lowStockItems.liquids.isEmpty {
@@ -23,13 +23,13 @@ struct LowStockView: View {
                                 LowStockRow(
                                     icon: "drop.fill",
                                     name: liquid.name,
-                                    brand: liquid.brand,
-                                    quantity: "\(Int(liquid.volume)) fiole\(Int(liquid.volume) > 1 ? "s" : "")",
-                                    color: .blue
+                                    brand: liquid.detail,
+                                    quantity: liquid.stockText,
+                                    color: Theme.accent
                                 )
                             }
                         } header: {
-                            Text("Liquides en stock bas")
+                            Text("Liquides")
                         }
                     }
                     
@@ -38,14 +38,14 @@ struct LowStockView: View {
                             ForEach(lowStockItems.resistances) { resistance in
                                 LowStockRow(
                                     icon: "bolt.fill",
-                                    name: resistance.model,
-                                    brand: resistance.brand,
+                                    name: resistance.displayName,
+                                    brand: resistance.ohms > 0 ? "\(resistance.ohms.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "fr_FR")))) Ω" : "Valeur non précisée",
                                     quantity: "\(resistance.quantity) en stock",
-                                    color: .orange
+                                    color: Theme.accent
                                 )
                             }
                         } header: {
-                            Text("Résistances en stock bas")
+                            Text("Résistances")
                         }
                     }
                     
@@ -54,29 +54,21 @@ struct LowStockView: View {
                             ForEach(lowStockItems.cottons) { cotton in
                                 LowStockRow(
                                     icon: "square.grid.2x2.fill",
-                                    name: "Cotons",
-                                    brand: "Boîtes",
-                                    quantity: "\(cotton.boxCount) boîte(s)",
-                                    color: .gray
+                                    name: "Coton",
+                                    brand: "20 par boîte",
+                                    quantity: "\(cotton.boxCount) boîte\(cotton.boxCount > 1 ? "s" : "")",
+                                    color: Theme.accent
                                 )
                             }
                         } header: {
-                            Text("Cotons en stock bas")
+                            Text("Cotons")
                         }
                     }
                 }
                 
                 Section {
-                    Toggle("Activer les alertes", isOn: Binding(
-                        get: { dataManager.settings.lowStockAlertEnabled },
-                        set: { newValue in
-                            dataManager.settings.lowStockAlertEnabled = newValue
-                            dataManager.saveDataIfNeeded()
-                        }
-                    ))
-                    
                     Stepper(
-                        "Seuil d'alerte: \(dataManager.settings.lowStockThreshold)",
+                        "Alerter à partir de \(dataManager.settings.lowStockThreshold)",
                         value: Binding(
                             get: { dataManager.settings.lowStockThreshold },
                             set: { newValue in
@@ -87,7 +79,9 @@ struct LowStockView: View {
                         in: 1...10
                     )
                 } header: {
-                    Text("Configuration")
+                    Text("Seuil")
+                } footer: {
+                    Text("Vos fioles sont signalées en dessous de ce nombre.")
                 }
             }
             .navigationTitle("Stock bas")
@@ -115,7 +109,7 @@ struct LowStockRow: View {
                 
                 Text(brand)
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.muted)
             }
             
             Spacer()
@@ -123,7 +117,7 @@ struct LowStockRow: View {
             Text(quantity)
                 .font(.body)
                 .fontWeight(.semibold)
-                .foregroundColor(.red)
+                .foregroundColor(Theme.warning)
         }
         .padding(.vertical, 4)
     }

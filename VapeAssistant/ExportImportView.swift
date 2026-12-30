@@ -7,60 +7,64 @@ struct ExportImportView: View {
     @State private var showingImportPicker = false
     @State private var exportMessage = ""
     @State private var importMessage = ""
+    @State private var pendingImport: URL?
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 Section {
                     Button {
                         exportData()
                     } label: {
-                        Label("Exporter en JSON", systemImage: "square.and.arrow.up")
+                        Label("Enregistrer une copie", systemImage: "square.and.arrow.up")
                     }
                     
                     Button {
                         exportCSV()
                     } label: {
-                        Label("Exporter en CSV", systemImage: "doc.text")
+                        Label("Exporter pour un tableur", systemImage: "doc.text")
                     }
                     
                     if !exportMessage.isEmpty {
                         Text(exportMessage)
                             .font(.caption)
-                            .foregroundColor(.green)
+                            .foregroundColor(Theme.accent)
                     }
                 } header: {
-                    Text("Exportation")
+                    Text("Sauvegarder")
                 } footer: {
-                    Text("Les données seront sauvegardées dans les fichiers de l'application")
+                    Text("Vos données ne sont que sur cet iPhone. Gardez une copie dans Fichiers ou iCloud Drive pour changer de téléphone.")
                 }
                 
                 Section {
                     Button {
                         showingImportPicker = true
                     } label: {
-                        Label("Importer depuis JSON", systemImage: "square.and.arrow.down")
+                        Label("Restaurer une copie", systemImage: "square.and.arrow.down")
                     }
                     
                     if !importMessage.isEmpty {
                         Text(importMessage)
                             .font(.caption)
-                            .foregroundColor(importMessage.contains("Erreur") ? .red : .green)
+                            .foregroundColor(importMessage.contains("Erreur") ? Theme.warning : Theme.accent)
                     }
                 } header: {
-                    Text("Importation")
+                    Text("Restaurer")
                 } footer: {
-                    Text("Remplace toutes les données actuelles par les données importées")
+                    Text("La copie remplace tout ce qui est dans l’app.")
                 }
                 
                 Section {
-                    LabeledContent("Dernière sauvegarde", value: lastBackupDate())
-                    LabeledContent("Taille des données", value: dataSize())
-                } header: {
-                    Text("Informations")
+                    LabeledContent("Dernière copie", value: lastBackupDate())
                 }
             }
             .navigationTitle("Sauvegarde")
+            .alert("Remplacer toutes vos données ?", isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }), presenting: pendingImport) { url in
+                Button("Remplacer", role: .destructive) { importFromFile(url: url) }
+                Button("Annuler", role: .cancel) { }
+            } message: { url in
+                Text("Le contenu actuel de l’app sera remplacé par « \(url.lastPathComponent) ». C’est définitif.")
+            }
             .fileImporter(
                 isPresented: $showingImportPicker,
                 allowedContentTypes: [.json],
@@ -68,109 +72,78 @@ struct ExportImportView: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    if let url = urls.first {
-                        importFromFile(url: url)
-                    }
+                    // Laisser le sélecteur se fermer, sinon l'alerte n'apparaît pas
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { pendingImport = urls.first }
                 case .failure:
-                    importMessage = "Erreur lors de l'import"
+                    importMessage = "Erreur : le fichier n’a pas pu être ouvert"
                 }
             }
         }
     }
     
     private func exportData() {
-        guard let jsonData = dataManager.exportToJSON() else {
-            exportMessage = "Erreur lors de l'export"
+        guard let data = dataManager.exportToJSON() else {
+            exportMessage = "Erreur : la copie n’a pas pu être créée"
             return
         }
-        
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("VapeAssistant_Backup_\(dateString()).json")
-        
-        do {
-            try jsonData.write(to: fileURL)
+        share(data, named: "VapeAssistant_Copie_\(dateString()).json") {
             UserDefaults.standard.set(Date(), forKey: "lastBackupDate")
-            exportMessage = "Export réussi - Partagez le fichier"
-            
-            // Partage du fichier
-            DispatchQueue.main.async {
-                let activityVC = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-                
-                if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                   let rootViewController = windowScene.windows.first?.rootViewController {
-                    // Pour iPad
-                    if let popover = activityVC.popoverPresentationController {
-                        popover.sourceView = rootViewController.view
-                        popover.sourceRect = CGRect(x: rootViewController.view.bounds.midX, y: rootViewController.view.bounds.midY, width: 0, height: 0)
-                        popover.permittedArrowDirections = []
-                    }
-                    rootViewController.present(activityVC, animated: true)
-                }
-            }
-        } catch {
-            exportMessage = "Erreur: \(error.localizedDescription)"
+            exportMessage = "Copie enregistrée"
         }
     }
     
     private func exportCSV() {
-        let csv = dataManager.exportToCSV()
-        let tempDir = FileManager.default.temporaryDirectory
-        let fileURL = tempDir.appendingPathComponent("VapeAssistant_Export_\(dateString()).csv")
-        
-        do {
-            try csv.write(to: fileURL, atomically: true, encoding: .utf8)
-            exportMessage = "CSV exporté"
-            
-            // Partage du fichier
-            DispatchQueue.main.async {
-                let activityVC = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
-                
-                if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                   let rootViewController = windowScene.windows.first?.rootViewController {
-                    // Pour iPad
-                    if let popover = activityVC.popoverPresentationController {
-                        popover.sourceView = rootViewController.view
-                        popover.sourceRect = CGRect(x: rootViewController.view.bounds.midX, y: rootViewController.view.bounds.midY, width: 0, height: 0)
-                        popover.permittedArrowDirections = []
-                    }
-                    rootViewController.present(activityVC, animated: true)
-                }
-            }
-        } catch {
-            exportMessage = "Erreur: \(error.localizedDescription)"
+        share(Data(dataManager.exportToCSV().utf8), named: "VapeAssistant_Tableau_\(dateString()).csv") {
+            exportMessage = "Tableau exporté"
         }
     }
     
-    private func importFromFile(url: URL) {
-        guard url.startAccessingSecurityScopedResource() else {
-            importMessage = "Erreur: accès au fichier refusé"
+    /// `onSuccess` n'est appelé que si la personne va au bout du partage.
+    private func share(_ data: Data, named name: String, onSuccess: @escaping () -> Void) {
+        exportMessage = ""
+        let fileURL = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try data.write(to: fileURL)
+        } catch {
+            exportMessage = "Erreur : \(error.localizedDescription)"
             return
         }
-        
-        defer { url.stopAccessingSecurityScopedResource() }
+        guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+              let root = scene.windows.first?.rootViewController else { return }
+        let sheet = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+        sheet.completionWithItemsHandler = { _, completed, _, _ in
+            if completed { onSuccess() }
+        }
+        root.present(sheet, animated: true)
+    }
+    
+    private func importFromFile(url: URL) {
+        // Faux pour un fichier déjà accessible (dossier de l'app) : la lecture ci-dessous tranche
+        let isScoped = url.startAccessingSecurityScopedResource()
+        defer { if isScoped { url.stopAccessingSecurityScopedResource() } }
         
         do {
             let data = try Data(contentsOf: url)
             
             // Vérifier que le fichier n'est pas vide
             guard !data.isEmpty else {
-                importMessage = "Erreur: le fichier est vide"
+                importMessage = "Erreur : le fichier est vide"
                 return
             }
             
             // Vérifier que c'est du JSON valide
             guard let _ = try? JSONSerialization.jsonObject(with: data) else {
-                importMessage = "Erreur: le fichier n'est pas un JSON valide"
+                importMessage = "Erreur : ce fichier n’est pas une copie Vape Assistant"
                 return
             }
             
             if dataManager.importFromJSON(data) {
-                importMessage = "Import réussi"
+                importMessage = "Données restaurées"
             } else {
-                importMessage = "Erreur: format de fichier invalide (structure de données incompatible)"
+                importMessage = "Erreur : ce fichier n’est pas une copie Vape Assistant"
             }
         } catch {
-            importMessage = "Erreur: \(error.localizedDescription)"
+            importMessage = "Erreur : \(error.localizedDescription)"
         }
     }
     
@@ -194,20 +167,8 @@ struct ExportImportView: View {
     }
     
     private func lastBackupDate() -> String {
-        // Vérifier la date de modification du fichier de données
-        let documentsPath = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let dataFileURL = documentsPath.appendingPathComponent("VapeAssistantData.json")
-        
-        if let attributes = try? FileManager.default.attributesOfItem(atPath: dataFileURL.path),
-           let modificationDate = attributes[.modificationDate] as? Date {
-            return Self.backupDateFormatter.string(from: modificationDate)
-        }
-        return "Jamais"
-    }
-    
-    private func dataSize() -> String {
-        let total = dataManager.liquids.count + dataManager.resistances.count + dataManager.liquidConsumptions.count
-        return "\(total) éléments"
+        guard let date = UserDefaults.standard.object(forKey: "lastBackupDate") as? Date else { return "Jamais" }
+        return Self.backupDateFormatter.string(from: date)
     }
 }
 

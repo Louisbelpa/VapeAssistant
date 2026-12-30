@@ -43,7 +43,8 @@ struct StepperTextField: View {
                     updateText()
                 }) {
                     Image(systemName: "minus.circle.fill")
-                        .foregroundColor(.blue)
+                        .accessibilityLabel("Diminuer \(title.lowercased())")
+                        .foregroundColor(Theme.accent)
                         .font(.title3)
                 }
                 .buttonStyle(.plain)
@@ -52,7 +53,8 @@ struct StepperTextField: View {
                     TextField("", text: $textValue)
                         .keyboardType(.decimalPad)
                         .multilineTextAlignment(.center)
-                        .frame(width: 70)
+                        .frame(minWidth: 50)
+                        .fixedSize(horizontal: true, vertical: false)
                         .focused($isFocused)
                         .onChange(of: textValue) { _, newValue in
                             if let doubleValue = newValue.toDouble(), range.contains(doubleValue) {
@@ -75,9 +77,10 @@ struct StepperTextField: View {
                     
                     if !unit.isEmpty {
                         Text(unit)
-                            .foregroundColor(.secondary)
-                            .font(.subheadline)
-                            .frame(minWidth: 20)
+                            .foregroundColor(Theme.muted)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 }
                 
@@ -87,7 +90,8 @@ struct StepperTextField: View {
                     updateText()
                 }) {
                     Image(systemName: "plus.circle.fill")
-                        .foregroundColor(.blue)
+                        .accessibilityLabel("Augmenter \(title.lowercased())")
+                        .foregroundColor(Theme.accent)
                         .font(.title3)
                 }
                 .buttonStyle(.plain)
@@ -99,66 +103,29 @@ struct StepperTextField: View {
     }
     
     private func updateText() {
-        textValue = String(format: "%.1f", value)
+        textValue = String(format: "%.1f", locale: Locale(identifier: "fr_FR"), value)
     }
 }
 
 extension Color {
-    // Fond personnalisé : mix noir et gris foncé en dark mode
-    static var customBackground: Color {
-        Color(UIColor { traitCollection in
-            if traitCollection.userInterfaceStyle == .dark {
-                // Mix noir et gris foncé (plus proche du noir mais avec une teinte grise)
-                return UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1.0)
-            } else {
-                return UIColor.systemBackground
-            }
-        })
-    }
-    
-    // Fond de groupe personnalisé : mix noir et gris foncé en dark mode
-    static var customGroupedBackground: Color {
-        Color(UIColor { traitCollection in
-            if traitCollection.userInterfaceStyle == .dark {
-                // Mix noir et gris foncé légèrement plus clair pour les groupes
-                return UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1.0)
-            } else {
-                return UIColor.systemGroupedBackground
-            }
-        })
-    }
-    
-    // Fond secondaire personnalisé
-    static var customSecondaryGroupedBackground: Color {
-        Color(UIColor { traitCollection in
-            if traitCollection.userInterfaceStyle == .dark {
-                // Mix noir et gris foncé pour les éléments secondaires (un peu plus clair)
-                return UIColor(red: 0.08, green: 0.08, blue: 0.09, alpha: 1.0)
-            } else {
-                return UIColor.secondarySystemGroupedBackground
-            }
-        })
-    }
+    static var customBackground: Color { Theme.surface }
+    static var customGroupedBackground: Color { Theme.ground }
+    static var customSecondaryGroupedBackground: Color { Theme.surface }
 }
 
 // MARK: - Formatage des volumes
 extension Double {
+    private static let frenchLocale = Locale(identifier: "fr_FR")
+    
+    /// Nombre avec virgule, sans décimale inutile (ex : 3,2 ou 5)
+    func formattedNumber() -> String {
+        let rounded = (self * 10).rounded() / 10
+        let format = rounded.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f" : "%.1f"
+        return String(format: format, locale: Self.frenchLocale, rounded)
+    }
+    
     /// Formate un volume en ml, en affichant en litres si >= 1000ml
     func formattedVolume() -> String {
-        if self >= 1000 {
-            let liters = self / 1000.0
-            if liters.truncatingRemainder(dividingBy: 1) == 0 {
-                return String(format: "%.0f L", liters)
-            } else {
-                return String(format: "%.1f L", liters)
-            }
-        } else {
-            if self.truncatingRemainder(dividingBy: 1) == 0 {
-                return String(format: "%.0f ml", self)
-            } else {
-                return String(format: "%.1f ml", self)
-            }
-        }
+        self >= 1000 ? "\((self / 1000).formattedNumber()) L" : "\(formattedNumber()) ml"
     }
 }
-

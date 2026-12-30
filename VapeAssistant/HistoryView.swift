@@ -8,13 +8,14 @@ struct HistoryView: View {
     @State private var endDate = Date()
     @State private var refreshDate = Date()
     @State private var showingAddManualConsumption = false
+    @State private var editingConsumption: LiquidConsumption?
     @Environment(\.editMode) private var editMode
     
     enum FilterType: String, CaseIterable {
         case all = "Tout"
-        case last7Days = "7j"
-        case last30Days = "30j"
-        case custom = "Perso"
+        case last7Days = "7 jours"
+        case last30Days = "30 jours"
+        case custom = "Dates"
     }
     
     var dateRange: (start: Date, end: Date) {
@@ -83,8 +84,8 @@ struct HistoryView: View {
     }
     
     var body: some View {
-        NavigationStack {
-            List {
+        Group {
+            ThemedList {
                 Section {
                     Picker("Période", selection: $selectedFilter) {
                         ForEach(FilterType.allCases, id: \.self) { filter in
@@ -108,12 +109,12 @@ struct HistoryView: View {
                             // Icône pour les fioles
                             ZStack {
                                 Circle()
-                                    .fill(Color.blue.opacity(0.15))
+                                    .fill(Theme.accent.opacity(0.15))
                                     .frame(width: 45, height: 45)
                                 
                                 Image(systemName: "drop.fill")
-                                    .foregroundColor(.blue)
-                                    .font(.system(size: 20))
+                                    .foregroundColor(Theme.accent)
+                                    .font(.title3)
                                     .frame(width: 45, height: 45)
                                     .contentShape(Rectangle())
                                     .clipped()
@@ -122,9 +123,9 @@ struct HistoryView: View {
                             .clipShape(Circle())
                             
                             VStack(alignment: .center, spacing: 4) {
-                                Text("Fioles 10ml consommées")
+                                Text("Fioles de 10 ml vidées")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.muted)
                                 Text("\(totalVials10ml)")
                                     .font(.title2)
                                     .fontWeight(.semibold)
@@ -137,7 +138,7 @@ struct HistoryView: View {
                             VStack(alignment: .center, spacing: 4) {
                                 Text("Résistances changées")
                                     .font(.subheadline)
-                                    .foregroundColor(.secondary)
+                                    .foregroundColor(Theme.muted)
                                 Text("\(totalResistancesChanged)")
                                     .font(.title2)
                                     .fontWeight(.semibold)
@@ -146,12 +147,12 @@ struct HistoryView: View {
                             // Icône pour les résistances
                             ZStack {
                                 Circle()
-                                    .fill(Color.orange.opacity(0.15))
+                                    .fill(Theme.accent.opacity(0.15))
                                     .frame(width: 45, height: 45)
                                 
                                 Image(systemName: "bolt.fill")
-                                    .foregroundColor(.orange)
-                                    .font(.system(size: 20))
+                                    .foregroundColor(Theme.accent)
+                                    .font(.title3)
                                     .frame(width: 45, height: 45)
                                     .contentShape(Rectangle())
                                     .clipped()
@@ -175,6 +176,15 @@ struct HistoryView: View {
                     } else {
                         ForEach(allHistoryItems) { item in
                             HistoryRow(item: item)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    guard editMode?.wrappedValue != .active else { return }
+                                    if case .consumption(let consumption) = item {
+                                        editingConsumption = consumption
+                                    }
+                                }
+                                .spotlightTag(item.id == allHistoryItems.first?.id ? "history_tap_edit" : "")
+                                .spotlightTag(item.id == allHistoryItems.first?.id ? "history_swipe_delete" : "")
                         }
                         .onDelete { indexSet in
                             let itemsToDelete = indexSet.map { allHistoryItems[$0] }
@@ -191,6 +201,7 @@ struct HistoryView: View {
                     }
                 } header: {
                     Text("Historique (\(allHistoryItems.count))")
+                        .spotlightTag("history_search")
                 }
             }
             .searchable(text: $searchText, prompt: "Rechercher")
@@ -201,7 +212,8 @@ struct HistoryView: View {
                     Button {
                         showingAddManualConsumption = true
                     } label: {
-                        Image(systemName: "plus.circle.fill")
+                        Image(systemName: "plus")
+                            .accessibilityLabel("Ajouter une entrée")
                     }
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
@@ -220,6 +232,10 @@ struct HistoryView: View {
             }
             .sheet(isPresented: $showingAddManualConsumption) {
                 AddManualConsumptionView()
+                    .environmentObject(dataManager)
+            }
+            .sheet(item: $editingConsumption) { consumption in
+                EditConsumptionEntryView(consumption: consumption)
                     .environmentObject(dataManager)
             }
             .onAppear {
@@ -247,6 +263,7 @@ struct HistoryView: View {
                 refreshDate = Date()
             }
         }
+        .coachMarks(ScreenCoachMarks.history)
     }
 }
 
@@ -275,6 +292,13 @@ enum HistoryItem: Identifiable {
 
 struct HistoryRow: View {
     let item: HistoryItem
+    @EnvironmentObject var dataManager: DataManager
+    
+    private func detail(of consumption: LiquidConsumption) -> String {
+        let date = Self.dateFormatter.string(from: consumption.date)
+        guard let strength = dataManager.nicotineStrength(of: consumption) else { return date }
+        return "\(strength.formattedNumber()) mg, \(date)"
+    }
     
     // DateFormatter statique pour les dates en français
     private static let dateFormatter: DateFormatter = {
@@ -292,12 +316,12 @@ struct HistoryRow: View {
                 // Même style que StockItemRow pour les liquides
                 ZStack {
                     Circle()
-                        .fill(Color.blue.opacity(0.15))
+                        .fill(Theme.accent.opacity(0.15))
                         .frame(width: 45, height: 45)
                     
             Image(systemName: "drop.fill")
-                .foregroundColor(.blue)
-                        .font(.system(size: 20))
+                .foregroundColor(Theme.accent)
+                        .font(.title3)
                         .frame(width: 45, height: 45)
                         .contentShape(Rectangle())
                         .clipped()
@@ -310,9 +334,9 @@ struct HistoryRow: View {
                     .font(.body)
                     .fontWeight(.medium)
                 
-                    Text(Self.dateFormatter.string(from: consumption.date))
+                    Text(detail(of: consumption))
                     .font(.caption)
-                    .foregroundColor(.secondary)
+                    .foregroundColor(Theme.muted)
             }
             
             Spacer()
@@ -320,7 +344,7 @@ struct HistoryRow: View {
                 Text(consumption.amount.formattedVolume())
                 .font(.body)
                 .fontWeight(.semibold)
-                .foregroundColor(.blue)
+                .foregroundColor(Theme.accent)
         }
         .padding(.vertical, 4)
             
@@ -329,12 +353,12 @@ struct HistoryRow: View {
                 // Même style que StockItemRow pour les résistances
                 ZStack {
                     Circle()
-                        .fill(Color.orange.opacity(0.15))
+                        .fill(Theme.accent.opacity(0.15))
                         .frame(width: 45, height: 45)
                     
                     Image(systemName: "bolt.fill")
-                        .foregroundColor(.orange)
-                        .font(.system(size: 20))
+                        .foregroundColor(Theme.accent)
+                        .font(.title3)
                         .frame(width: 45, height: 45)
                         .contentShape(Rectangle())
                         .clipped()
@@ -349,21 +373,21 @@ struct HistoryRow: View {
                     
                     Text(Self.dateFormatter.string(from: change.date))
                         .font(.caption)
-                        .foregroundColor(.secondary)
+                        .foregroundColor(Theme.muted)
                 }
                 
                 Spacer()
                 
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text(String(format: "%.1fΩ", change.ohms))
+                    Text(change.ohms > 0 ? "\(change.ohms.formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "fr_FR")))) Ω" : "Changée")
                         .font(.body)
                         .fontWeight(.semibold)
-                        .foregroundColor(.orange)
+                        .foregroundColor(Theme.accent)
                     
                     if let mlConsumed = change.mlConsumed {
                         Text(mlConsumed.formattedVolume())
                             .font(.caption)
-                            .foregroundColor(.secondary)
+                            .foregroundColor(Theme.muted)
                     }
                 }
             }
@@ -372,94 +396,146 @@ struct HistoryRow: View {
     }
 }
 
+/// Choix d'un liquide du stock, avec son dosage.
+struct LiquidMenuPicker: View {
+    /// Texte du choix vide, ou nil s'il n'y en a pas.
+    let emptyTitle: String?
+    @Binding var selection: UUID?
+    @EnvironmentObject var dataManager: DataManager
+    
+    var body: some View {
+        Picker("Liquide", selection: $selection) {
+            if let emptyTitle {
+                Text(emptyTitle).tag(UUID?.none)
+            }
+            ForEach(dataManager.liquids) { liquid in
+                Text([liquid.name, liquid.strengthText ?? ""].filter { !$0.isEmpty }.joined(separator: ", "))
+                    .tag(UUID?.some(liquid.id))
+            }
+        }
+    }
+}
+
+/// Ajout d'une consommation oubliée.
 struct AddManualConsumptionView: View {
     @EnvironmentObject var dataManager: DataManager
     @Environment(\.dismiss) var dismiss
     
     @State private var selectedDate = Date()
-    @State private var numberOfTanksText = "1"
-    @FocusState private var isFocused: Bool
+    @State private var amount: Double?
+    @State private var liquidId: UUID?
+    @State private var isReady = false
     
-    private var tankCapacity: Double {
-        dataManager.settings.tankCapacity
-    }
-    
-    private var totalAmount: Double {
-        guard let numberOfTanks = Int(numberOfTanksText), numberOfTanks > 0 else {
-            return 0
-        }
-        return Double(numberOfTanks) * tankCapacity
-    }
-    
-    private var isValid: Bool {
-        guard let numberOfTanks = Int(numberOfTanksText) else {
-            return false
-        }
-        return numberOfTanks > 0
-    }
+    private var capacity: Double { dataManager.settings.tankCapacity }
+    private var isValid: Bool { (amount ?? 0) >= 0.05 }
     
     var body: some View {
         NavigationStack {
-            Form {
+            ThemedForm {
                 Section {
-                    DatePicker("Date", selection: $selectedDate, displayedComponents: [.date, .hourAndMinute])
+                    LiquidMenuPicker(emptyTitle: "Non précisé", selection: $liquidId)
+                    DatePicker("Date", selection: $selectedDate, in: ...Date(), displayedComponents: [.date, .hourAndMinute])
                         .environment(\.locale, Locale(identifier: "fr_FR"))
-                } header: {
-                    Text("Date de consommation")
-                } footer: {
-                    Text("Sélectionnez la date et l'heure de la consommation")
                 }
                 
                 Section {
-                    HStack {
-                        Text("Nombre de tanks")
-                            .font(.system(size: 16))
-                        Spacer()
-                        TextField("1", text: $numberOfTanksText)
-                            .keyboardType(.numberPad)
-                            .multilineTextAlignment(.trailing)
-                            .focused($isFocused)
-                            .frame(width: 80)
-                    }
-                    
-                    if isValid {
-                        HStack {
-                            Text("Quantité totale")
-                                .font(.system(size: 16))
-                            Spacer()
-                            Text(totalAmount.formattedVolume())
-                                .font(.system(size: 16))
-                                .foregroundColor(.secondary)
-                        }
+                    if isReady {
+                        ChoiceRow(options: [capacity / 2, capacity, capacity * 2], unit: "ml", value: $amount)
                     }
                 } header: {
-                    Text("Consommation")
+                    Text("Quantité (ml)")
                 } footer: {
-                    Text("Capacité du tank: \(tankCapacity.formattedVolume())")
+                    Text("Un demi-tank, un tank ou deux tanks de \(capacity.formattedVolume()).")
                 }
             }
-            .navigationTitle("Ajouter une consommation")
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Consommation")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Annuler") {
-                        dismiss()
-                    }
+                    Button("Annuler") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Ajouter") {
-                        guard let numberOfTanks = Int(numberOfTanksText), numberOfTanks > 0 else {
-                            return
-                        }
-                        
-                        // Vibration haptique
-                        let generator = UIImpactFeedbackGenerator(style: .medium)
-                        generator.impactOccurred()
-                        
-                        // Ajouter la consommation manuelle
+                        guard let amount, isValid else { return }
                         dataManager.addManualConsumption(
                             date: selectedDate,
-                            numberOfTanks: numberOfTanks
+                            amount: amount,
+                            liquid: dataManager.liquids.first { $0.id == liquidId }
+                        )
+                        UINotificationFeedbackGenerator().notificationOccurred(.success)
+                        dismiss()
+                    }
+                    .disabled(!isValid)
+                }
+            }
+            .onAppear {
+                guard !isReady else { return }
+                liquidId = dataManager.currentLiquid?.id
+                amount = capacity
+                isReady = true
+            }
+        }
+    }
+}
+
+struct EditConsumptionEntryView: View {
+    @EnvironmentObject var dataManager: DataManager
+    @Environment(\.dismiss) var dismiss
+
+    let consumption: LiquidConsumption
+
+    @State private var selectedDate: Date
+    @State private var amountText: String
+    @State private var liquidId: UUID?
+
+    init(consumption: LiquidConsumption) {
+        self.consumption = consumption
+        _selectedDate = State(initialValue: consumption.date)
+        _amountText = State(initialValue: String(format: "%.1f", locale: Locale(identifier: "fr_FR"), consumption.amount))
+    }
+    
+    /// Le liquide noté n'est plus en stock, ou ne l'a jamais été.
+    private var isUnknownLiquid: Bool {
+        !dataManager.liquids.contains { $0.id == consumption.liquidId }
+    }
+
+    private var isValid: Bool {
+        guard let amount = amountText.toDouble() else { return false }
+        return amount > 0
+    }
+
+    var body: some View {
+        NavigationStack {
+            ThemedForm {
+                Section {
+                    LiquidMenuPicker(emptyTitle: isUnknownLiquid ? consumption.liquidName : nil, selection: $liquidId)
+                    DatePicker("Date", selection: $selectedDate, displayedComponents: [.date, .hourAndMinute])
+                        .environment(\.locale, Locale(identifier: "fr_FR"))
+                    LabeledContent("Quantité") {
+                        HStack(spacing: 6) {
+                            TextField("0", text: $amountText)
+                                .keyboardType(.decimalPad)
+                                .multilineTextAlignment(.trailing)
+                            Text("ml")
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Modifier")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Annuler") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Enregistrer") {
+                        guard let amount = amountText.toDouble() else { return }
+                        dataManager.updateLiquidConsumption(
+                            id: consumption.id,
+                            newDate: selectedDate,
+                            newAmount: amount,
+                            liquid: dataManager.liquids.first { $0.id == liquidId }
                         )
                         dismiss()
                     }
@@ -467,7 +543,7 @@ struct AddManualConsumptionView: View {
                 }
             }
             .onAppear {
-                isFocused = true
+                if liquidId == nil && !isUnknownLiquid { liquidId = consumption.liquidId }
             }
         }
     }
